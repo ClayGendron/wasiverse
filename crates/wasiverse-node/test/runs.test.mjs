@@ -13,7 +13,7 @@ import apiDefault, {
 import {
   __dirname, DTS_PATH, CJS_PATH, TEST_CATALOG, tmpWasmDir, loadWasm, freshFront, refusingChanges,
   testCase, INDEX_URL, runChild, missing, emptyFolder, awaited, keepingProvider, frames, answers,
-  toolSet, catalogEntry, catalogStore, sessionStore, storeFront, throwsWith, main,
+  toolSet, catalogEntry, catalogStore, sessionStore, storeFront, sessionPrograms, throwsWith, main,
 } from "./helpers.mjs";
 
 testCase("cjs_esm_and_dts_export_parity", async () => {
@@ -139,6 +139,58 @@ testCase("a_short_run_beside_spinning_ones_starts_while_a_worker_is_free", async
     assert.ok(seen.took < 10000, `the short run took ${seen.took} ms beside ${spinners} spinning runs`);
   } finally {
     fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
+
+// The most programs that hold a thread at once: one for each processor, from 2 to 16, and as many
+// again for programs that run for long.
+const PLACES = Math.min(16, Math.max(2, os.availableParallelism()));
+
+// Runs that spin take every place, and leave them once they have run for long, so a short run
+// started after them ends while each still spins.
+testCase("a_short_run_ends_beside_long_ones_that_hold_every_place", async () => {
+  const wv = freshFront();
+  const [spin, empty] = [loadWasm("spin_infinite"), loadWasm("exit_code")];
+  await wv.runWasmAsync(empty, ["prog"]);
+  const ac = new AbortController();
+  let ended = 0;
+  const spinning = Array.from({ length: PLACES }, () =>
+    wv.runWasmAsync(spin, ["prog"], { timeoutMs: 20000, signal: ac.signal }).finally(() => { ended += 1; }));
+  await new Promise((r) => setTimeout(r, 200));
+  const quick = await wv.runWasmAsync(empty, ["prog"]);
+  const stillSpun = PLACES - ended;
+  ac.abort();
+  const stopped = (await Promise.all(spinning)).map((r) => r.stopped);
+  assert.deepEqual([quick.exitCode, stillSpun], [42, PLACES]);
+  assert.deepEqual(stopped, Array(PLACES).fill("cancelled"));
+});
+
+// A signal reaches a call that no thread has started yet, a run's or a turn's: it ends cancelled
+// while the programs that hold every thread still spin.
+testCase("a_signal_ends_a_call_that_waits_to_start", async () => {
+  const { dir, wv } = sessionPrograms({ duo: "session_duo" });
+  const session = wv.openSession("duo");
+  try {
+    const [spin, empty] = [loadWasm("spin_infinite"), loadWasm("exit_code")];
+    await wv.runWasmAsync(empty, ["prog"]);
+    const all = new AbortController();
+    let ended = 0;
+    const spinning = Array.from({ length: 2 * PLACES }, () =>
+      wv.runWasmAsync(spin, ["prog"], { timeoutMs: 20000, signal: all.signal }).finally(() => { ended += 1; }));
+    await new Promise((r) => setTimeout(r, 500));
+    const waits = [
+      wv.runWasmAsync(empty, ["prog"], { signal: AbortSignal.timeout(50) }),
+      session.runAsync("n", { signal: AbortSignal.timeout(50) }),
+    ];
+    const answers = (await Promise.all(waits)).map((r) => [r.stopped, r.stdout.length]);
+    const stillSpun = 2 * PLACES - ended;
+    all.abort();
+    await Promise.all(spinning);
+    assert.deepEqual(answers, [["cancelled", 0], ["cancelled", 0]]);
+    assert.equal(stillSpun, 2 * PLACES);
+  } finally {
+    session.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

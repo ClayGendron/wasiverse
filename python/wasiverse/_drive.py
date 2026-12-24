@@ -19,7 +19,12 @@ from typing import TYPE_CHECKING, Any
 
 from wasiverse import _mounts
 from wasiverse._mounts import drain
-from wasiverse._process import process, python_waits_for_this_thread, translate_native_error
+from wasiverse._process import (
+    hurry,
+    process,
+    python_waits_for_this_thread,
+    translate_native_error,
+)
 from wasiverse._types import OutputChunk
 
 if TYPE_CHECKING:
@@ -378,6 +383,7 @@ async def _give_up_async(
             run.give_up()
             try:
                 in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
+                hurry(pool, run.step)
             except RuntimeError:
                 in_flight = _step_here(loop, run)
             await drain(in_flight, None)
@@ -402,7 +408,7 @@ async def _stop_a_turn(
     try:
         while True:
             in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
-            await drain(in_flight, run.cancel)
+            await _drain_step(pool, run, in_flight, run.cancel)
             kind = in_flight.result()["kind"]
             if kind in ("done", "fs"):
                 return
@@ -456,6 +462,44 @@ async def _answer_file_async(run: Any, answers: Answers, request: dict[str, Any]
         raise raises
 
 
+class StartsInFirstStep:
+    """A run that starts in its first step, on the thread that takes it. A cancel may come before
+    then, and stops the run as it starts, before any of its program runs. A run whose caller left
+    before then never starts, so nothing is compiled for it."""
+
+    def __init__(self, start: Callable[[], Any]) -> None:
+        self._start = start
+        self._run: Any = None
+        self._cancelled = False
+        self._left = False
+
+    def has_started(self) -> bool:
+        return self._run is not None
+
+    def step(self, sleeps: bool = False) -> dict[str, Any]:
+        if self._run is None:
+            if self._left:
+                raise RuntimeError("the caller left before the run started")
+            self._run = self._start()
+            # A cancel sets the mark before it looks for the run, so one of the two sees the other.
+            if self._cancelled:
+                self._run.cancel()
+        event: dict[str, Any] = self._run.step(sleeps)
+        return event
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        if self._run is not None:
+            self._run.cancel()
+
+    def leave(self) -> None:
+        """The caller takes no result of the run any more."""
+        self._left = True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._run, name)
+
+
 async def drive_async(
     run: Any,
     answers: Answers,
@@ -493,14 +537,34 @@ def _next_step(
     except RuntimeError:
         # A step releases Python's lock. Python waits for no daemon thread, so it could shut
         # down during a step on one and end the thread inside wasiverse. The call ends with
-        # Python's own error there.
+        # Python's own error there, and so does one that never started.
         if not process().main_thread_ended() or not python_waits_for_this_thread():
+            raise
+        if isinstance(run, StartsInFirstStep) and not run.has_started():
             raise
     # The main thread has ended: Python's executors take no more work, and the run is stopped.
     # A step may still have handed back output it had queued before it saw the stop. What is
     # left of a stopped run returns at once, so it is taken here, on the loop's own thread.
     run.cancel()
     return _step_here(loop, run)
+
+
+async def _drain_step(
+    pool: concurrent.futures.Executor,
+    run: Any,
+    in_flight: asyncio.Future[dict[str, Any]],
+    stop: Callable[[], None],
+) -> None:
+    """`stop` a run its caller left, and wait until its step in flight ends. A step that still
+    waits to begin waits for no place now."""
+
+    def stop_now() -> None:
+        stop()
+        if isinstance(run, StartsInFirstStep):
+            run.leave()
+        hurry(pool, run.step)
+
+    await drain(in_flight, stop_now)
 
 
 # How often, in seconds, the wait for a sleep looks whether another thread stopped the program.
@@ -526,7 +590,7 @@ async def _sleep(
         if abandons:
             run.cancel_leaving()
             run.answer_slept()
-            await drain(_next_step(loop, pool, run), run.cancel_leaving)
+            await _drain_step(pool, run, _next_step(loop, pool, run), run.cancel_leaving)
         raise
     run.answer_slept()
 
@@ -552,7 +616,8 @@ async def _drive_async(
         except asyncio.CancelledError:
             # A session's caller leaves its turn, and its owner ends the session as a leave
             # ends it, even when the step it waited for ends the turn.
-            await drain(in_flight, run.cancel_leaving if abandons else run.cancel)
+            stop = run.cancel_leaving if abandons else run.cancel
+            await _drain_step(pool, run, in_flight, stop)
             # A one-shot run's step may have handed back a file call, such as a close of its
             # exit, that the leave must still end; a session's owner ends its turn itself.
             if not abandons:

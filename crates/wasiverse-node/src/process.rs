@@ -159,6 +159,11 @@ pub fn acquire_worker_pool(env: &mut Env) -> Result<Arc<WorkerPool>> {
     Ok(created)
 }
 
+/// The process's worker pool, if a call has made it.
+pub fn worker_pool() -> Option<Arc<WorkerPool>> {
+    state().lock().ok()?.pool.clone()
+}
+
 /// Cancel what the environment has under way, wait for it no longer than `grace`, and let go of
 /// the environment, and of the pool with the last one.
 fn end_env(env_key: usize, grace: Duration) {

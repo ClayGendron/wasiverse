@@ -22,7 +22,8 @@ use crate::Error;
 use crate::options::invalid;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wasiverse_core::grants::PrivateRoots;
 use wasiverse_core::platform::{
     OwnPrivateDir, create_held_lock, create_private_dir, lock_mark, remove_empty_dir,
@@ -44,6 +45,9 @@ const SWEEP_READS: usize = 65_536;
 const SWEEP_TRIES: usize = 16;
 /// The most left roots one sweep removes, so the cost of removing them is spread across calls.
 const SWEEP_REMOVES: usize = 2;
+/// How long after a sweep that found no left root the process sweeps no more, so that a server
+/// that gives each run a root does not read the temporary folder for each.
+const SWEEP_REST: Duration = Duration::from_secs(1);
 
 /// A private folder made for one run or session as its `/`, removed when it is dropped.
 pub(crate) struct Scratch {
@@ -81,7 +85,7 @@ impl Scratch {
         let mark = lock_mark(&temp);
         let scratch = Self::new_in(&temp, mark.as_deref())?;
         if let Some(mark) = &mark {
-            sweep(&temp, mark);
+            sweep_at_most_so_often(&temp, mark, &FOUND_NONE_AT, milliseconds_now());
         }
         Ok(scratch)
     }
@@ -174,6 +178,28 @@ impl Drop for Scratch {
             let _ = remove_empty_dir(&self.folder);
         }
     }
+}
+
+/// When a sweep last found no left root, in milliseconds since 1970, or 0. It is a plain number
+/// for the reason [`REMOVING_IN`] is one.
+static FOUND_NONE_AT: AtomicU64 = AtomicU64::new(0);
+
+fn milliseconds_now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+/// Sweep `temp`, unless a sweep found no left root less than [`SWEEP_REST`] before `now`.
+fn sweep_at_most_so_often(temp: &Path, mark: &str, found_none_at: &AtomicU64, now: u64) -> usize {
+    // A clock that was set back counts as time that passed.
+    let since = now.checked_sub(found_none_at.load(Ordering::Relaxed));
+    if since.is_some_and(|ms| Duration::from_millis(ms) < SWEEP_REST) {
+        return 0;
+    }
+    let claimed = sweep(temp, mark);
+    let none_at = if claimed == 0 { now } else { 0 };
+    found_none_at.store(none_at, Ordering::Relaxed);
+    claimed
 }
 
 /// Claim some of the private roots in `temp` that no process uses any more, and hand them to a
@@ -392,6 +418,33 @@ mod tests {
         }
         drop(scratch);
         assert_eq!(roots_in(temp.path()), Vec::<String>::new());
+    }
+
+    /// After a sweep that found nothing, the next comes a while later. One that found a root is
+    /// followed by another at once, and so is one after the clock was set back.
+    #[test]
+    fn a_sweep_that_found_nothing_is_not_made_again_at_once() {
+        let _serial = serial();
+        let temp = tempfile::tempdir().expect("a folder");
+        let none_at = std::sync::atomic::AtomicU64::new(0);
+        let sweep_at = |now: u64| {
+            let claimed = super::sweep_at_most_so_often(temp.path(), MARK, &none_at, now);
+            while super::REMOVING_IN.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            claimed
+        };
+        let rest = super::SWEEP_REST.as_millis() as u64;
+        assert_eq!(sweep_at(5 * rest), 0);
+        for _ in 0..3 {
+            left_root(temp.path());
+        }
+        assert_eq!(sweep_at(6 * rest - 1), 0);
+        assert_eq!(roots_in(temp.path()).len(), 3);
+        assert_eq!((sweep_at(6 * rest), sweep_at(6 * rest)), (2, 1));
+        assert_eq!(sweep_at(6 * rest + 1), 0);
+        left_root(temp.path());
+        assert_eq!(sweep_at(2 * rest), 1);
     }
 
     #[test]

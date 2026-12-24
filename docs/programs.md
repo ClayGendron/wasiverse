@@ -55,6 +55,7 @@ A turn's exit status follows Node's rules.
 - `process.exitCode` set in a turn is that turn's status.
 - A timer that throws prints its error and gives the turn status 1. The turn's other timers still run.
 - `process.exit(n)` ends the session.
+- A `let`, `const`, or `class` name an earlier turn declared cannot be declared again, and the turn fails with `redeclaration of 'x'`. To run one script many times in a session, put it in a function, as in `(() => { … })()`.
 - A top-level `await` that never settles ends the session too, with status 13.
 
 A turn reads its own standard input with `require("fs").readFileSync(0, "utf8")` or `process.stdin.readAllSync()`.

@@ -7,7 +7,6 @@ that need the caller's code. What a run returns becomes a `Completed`.
 
 from __future__ import annotations
 
-import asyncio
 import concurrent.futures
 import contextlib
 import os
@@ -292,29 +291,20 @@ def run_sync(call: Call, cancel: Any) -> Completed:
 
 
 async def run_async(call: Call, executor: concurrent.futures.Executor | None) -> Completed:
-    """Start the run on the executor, so a compile leaves the loop free, then drive it."""
-    loop = asyncio.get_running_loop()
-    pool = executor if executor is not None else process().get_executor()
-    run: Any = None
+    """Drive the run, which starts in its first step on the executor. So a compile leaves the loop
+    free, and a short call crosses to a thread and back once."""
+    run = _drive.StartsInFirstStep(lambda: start(call))
     # The call is marked as under way until it has let go of all it holds. A call refused as
     # Python exits still ends its feed and its answers below.
     under_way = contextlib.ExitStack()
     try:
         under_way.enter_context(process().async_call_under_way())
-        starting = loop.run_in_executor(pool, start, call)
-        try:
-            run = await asyncio.shield(starting)
-        except asyncio.CancelledError:
-            await _mounts.drain(starting, None)
-            if starting.done() and not starting.cancelled() and starting.exception() is None:
-                starting.result().close()
-            raise
         out = await _drive.drive_async(run, call.answers, executor=executor)
         return completed(out)
     finally:
         try:
             call.answers.close()
-            if run is not None:
+            if run.has_started():
                 run.close()
             if call.feed is not None:
                 call.feed._end()

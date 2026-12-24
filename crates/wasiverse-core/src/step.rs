@@ -906,9 +906,10 @@ pub(crate) fn classify_error(
             Trap::OutOfFuel => Termination::OutOfFuel,
             Trap::Interrupt => return (Termination::Deadline, None),
             Trap::StackOverflow => Termination::Trap("stack overflow".to_string()),
-            Trap::MemoryOutOfBounds => Termination::Trap("out of bounds memory access".to_string()),
             Trap::IntegerDivisionByZero => Termination::Trap("integer divide by zero".to_string()),
+            // One that reaches outside its memory was, most likely, refused that memory.
             _ if memory_limit_hit => Termination::MemoryLimitExceeded,
+            Trap::MemoryOutOfBounds => Termination::Trap("out of bounds memory access".to_string()),
             Trap::UnreachableCodeReached => {
                 Termination::Trap("wasm `unreachable` instruction executed".to_string())
             }

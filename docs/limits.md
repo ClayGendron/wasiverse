@@ -25,7 +25,7 @@ Keep the limits in one dictionary and pass it to every call. [Run in Production]
 
 Fuel has no default, and the numbers show why. No one limit fits every program. Measured the same way as below, `print(6 * 7)` in Python uses under 1 million instructions. A small pandas job uses about 3,000 million, most of it to import pandas. A jq run can use under 3 million. A fuel limit that suits one of these is far too low or far too high for another. The time limit is the limit every run gets, and fuel is the one you set once you know your work.
 
-To set fuel, measure it. Run a task like the ones your application will see, with no fuel limit, and read `fuel_used`. Fuel counts instructions, not time. The same work uses nearly the same fuel on any machine. Python varies only slightly from one run to the next, when a package it loads draws random bytes. A `determinism` seed removes even that.
+To set fuel, measure it. Run a task like the ones your application will see, with no fuel limit, and read `fuel_used`. Fuel counts instructions, not time. The same work uses nearly the same fuel on any machine. Python varies only slightly from one run to the next, when a package it loads draws random bytes. A `determinism` seed removes even that. Fuel is a loose stand-in for time, since some instructions take far longer than others. A millisecond burned about 15 million in a Python loop, and under 3 million in a Perl script that wrote one byte at a time. So set a time limit too.
 
 ```python
 import wasiverse
@@ -47,8 +47,8 @@ print(done.stopped, done.stdout.decode(), end="")
 ```
 
 ```text
-measured 2,988.5 million instructions
-limit    5,977.0 million instructions
+measured 2,985.7 million instructions
+limit    5,971.4 million instructions
 None {'east': 165, 'west': 80}
 ```
 
@@ -94,6 +94,8 @@ True
 ```
 
 A run with the same seed and the same input then behaves the same way. With the command, `--seed <64 hex digits>` or `--virtual-clock` does the same. [The Security Model](security.md) says what a seed fixes in a fork of a snapshot.
+
+Making NaN values the same takes a second way of compiling the program, which no release carries. The first run with a seed on a machine compiles the program so, which took about 35 seconds for Python on four processors. No limit counts that time, and no cancel ends it. The cache keeps the result. Make one such run as your server starts, or as you build its image, and no request waits for it.
 
 Node and Bun export `deterministic(seed)`, as [its functions](node.md#functions) say. Rust has `Determinism::deterministic(seed)`, beside [the fields of `RunOptions`](rust.md#fields-of-runoptions).
 

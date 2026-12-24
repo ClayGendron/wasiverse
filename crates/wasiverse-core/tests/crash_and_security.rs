@@ -202,6 +202,19 @@ fn twelve_single_slot_crash_containment_cases() {
     );
     verify_slot_reusable(&sandbox);
 
+    // The same access once the memory limit refused the program more: it uses the memory it did
+    // not get, as a C program does that never looks at what `malloc` returned.
+    let refused = run(
+        &sandbox,
+        r#"(module (memory (export "memory") 1) (func (export "_start") (drop (memory.grow (i32.const 100))) (drop (i32.load (i32.const 70000)))))"#,
+        RunConfig {
+            max_memory_bytes: Some(1 << 20),
+            ..RunConfig::default()
+        },
+    );
+    assert_eq!(refused.termination, Termination::MemoryLimitExceeded);
+    verify_slot_reusable(&sandbox);
+
     // Case 4: stack overflow via unbounded recursion
     let r4 = run(
         &sandbox,

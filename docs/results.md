@@ -35,7 +35,7 @@ A program stopped at a limit has no exit code. A program that exits, with any st
 | `"out of fuel"` | The compute limit was reached |
 | `"out of file calls"` | The file-call limit was reached |
 | `"cancelled"` | You cancelled the run |
-| `"memory limit exceeded"` | The program could not go on after the memory limit refused it more |
+| `"memory limit exceeded"` | The program could not go on after the memory limit refused it more. A program that then reads or writes outside its memory ends so too |
 | `"uncaught exception"` | A WebAssembly exception that nothing caught |
 | A trap's text | A trap stopped the program. The table below gives the common ones |
 

@@ -52,9 +52,9 @@ for step in STEPS:
 ```
 
 ```text
-run    2,991.0 million instructions {'east': 165, 'north': 45, 'west': 110}
-run    2,990.4 million instructions 3 rows
-run    2,987.8 million instructions 320
+run    2,987.5 million instructions {'east': 165, 'north': 45, 'west': 110}
+run    2,986.7 million instructions 3 rows
+run    2,984.4 million instructions 320
 ```
 
 Every step costs about 3 billion instructions. Almost all of it is the load, paid three times.
@@ -73,8 +73,8 @@ with wasiverse.open_session("python", grants=grants) as session:
 ```
 
 ```text
-load   2,908.5 million instructions
-turn       4.2 million instructions {'east': 165, 'north': 45, 'west': 110}
+load   2,907.7 million instructions
+turn       4.1 million instructions {'east': 165, 'north': 45, 'west': 110}
 turn       3.4 million instructions 3 rows
 turn       1.0 million instructions 155
 ```
@@ -99,10 +99,10 @@ for step in STEPS:
 ```
 
 ```text
-load   2,964.2 million instructions
-fork       6.5 million instructions {'east': 165, 'north': 45, 'west': 110}
+load   2,960.6 million instructions
+fork       6.6 million instructions {'east': 165, 'north': 45, 'west': 110}
 fork       6.2 million instructions 3 rows
-fork       3.5 million instructions 320
+fork       3.7 million instructions 320
 ```
 
 The load costs about 3 billion instructions, once. Each step costs a few million, as in the session.

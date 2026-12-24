@@ -130,8 +130,8 @@ for name, done in [("from the snapshot", warm), ("from nothing", cold)]:
 ```
 
 ```text
-from the snapshot     7.6 million instructions north
-from nothing      2,991.9 million instructions north
+from the snapshot     7.5 million instructions north
+from nothing      2,988.1 million instructions north
 ```
 
 Both runs print the same answer. The one from the snapshot skipped the setup, and did a small fraction of the work. Fuel is the count of instructions a program ran. It does not depend on how fast the machine is. That makes it a fair way to compare the two.
@@ -158,6 +158,7 @@ A small program can finish in less time than it takes to start. These habits kee
 - **Warm each process with requests like your own.** The first user's request then does not pay for the load. On Linux, the first runs of a program also show wasiverse which parts of the memory your requests write, and later starts have those parts ready. Ten of your own requests, one after another, are enough. Warm what you use, since a run, a session, and a run from a snapshot each start in a way of their own.
 - **Put the imports your requests use in a snapshot.** A run that imports pandas and answers one question took 440 milliseconds from nothing and 4 from a snapshot. On Linux, the runs from one snapshot share its memory, and each copies only the parts it writes. On macOS and Windows each run copies all of it, so leave out the packages no request needs.
 - **Do the first of everything before the snapshot.** Many packages do work at their first use and not at their import. Draw one small figure, read one small file, or answer one sample request in the code the snapshot runs, and no request pays for that again.
+- **Ask for a private root only where a program writes.** `root=True` makes a folder for each run and removes it after, which took about 0.6 milliseconds. A program that only reads its input and prints needs none.
 - **Open a session ahead.** A small turn in an open session took 0.1 milliseconds. Where requests must share nothing, give each a session of its own, close it after, and open the next one before it is needed.
 - **Use a pool for many small runs.** `pooling=True` keeps 16 blocks of memory ready, and a run from nothing starts faster in one, most of all with several threads at work. A run or a session from a snapshot starts faster without a pool. A process can hold a `Wasiverse` of each kind.
 
@@ -222,7 +223,7 @@ print(log_line(runaway))
 ```
 
 ```text
-exit 0      fuel=7.6 million instructions out=6B err=0B cut=- tools=0/0
+exit 0      fuel=7.5 million instructions out=6B err=0B cut=- tools=0/0
 out of fuel fuel=10,000.0 million instructions out=0B err=0B cut=- tools=0/0
 ```
 
@@ -232,15 +233,15 @@ One process can run many programs at the same time, on threads. How many depends
 
 - **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`.
 - **A session.** A session makes its memory when it opens, and there is no fixed number of sessions. With `pooling=True`, a session takes one of the 16 slots for as long as it is open, and an opening past them raises `PoolExhausted`. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
-- **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. A program that sleeps holds none while it does. Pass `executor=` with a pool of your own to change the number.
+- **An async call.** `run_async` and a session's `run_async` run their programs in places, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free place, and holds none of its program's memory until it has one. A program that sleeps holds no place while it does. One that has computed for 20 milliseconds in one go leaves its place to the next call and goes on beside it, so a few long programs do not hold up the short ones. At most twice as many programs as places compute at once. `timeout_s` does not count the wait for a place. `asyncio.timeout` around the call bounds both, since a cancelled call ends at once where it waits. Pass `executor=` with a pool of your own to change the number.
 
-A program computes on one processor at a time. More runs at once than processors do not finish more work in a second. They make each run slower, and hold more memory. Start with a limit of twice the processors, and measure. With four processors, small Python runs reached 2,500 a second from four threads, and 4,400 with `pooling=True`.
+A program computes on one processor at a time. More runs at once than processors do not finish more work in a second. They make each run slower, and hold more memory. Where your own threads call `run`, start with a limit of twice the processors, and measure. An async call waits for a place by itself, so there a limit of yours bounds memory and not computing. A program that sleeps or waits for a tool holds its memory and no place, so a limit as low as the processors would leave them idle. Let as many begin as your memory allows. With four processors, small Python runs reached 2,500 a second from four threads, and 4,400 with `pooling=True`.
 
-In an `asyncio` server, `open_session`, a session's `close` and `snapshot`, and `make_snapshot` hold the event loop while they work. Call them with `asyncio.to_thread`. In Node, `openSession`, `close`, `session.snapshot()`, and `makeSnapshot` hold JavaScript's thread in the same way. Opening and closing take about a millisecond. Making a snapshot takes as long as its code does, so do it at deploy.
+In an `asyncio` server, `open_session`, a session's `close` and `snapshot`, and `make_snapshot` hold the event loop while they work. Call them with `asyncio.to_thread`. In Node, `openSession`, `close`, `session.snapshot()`, and `makeSnapshot` hold JavaScript's thread in the same way. Opening and closing take about a millisecond each. A close runs the program's own shutdown, and `shutdown_timeout_s=0` leaves that out for a session whose exit handlers and open files do not matter. Making a snapshot takes as long as its code does, so do it at deploy.
 
 Give a program its files in a granted folder or a `MemorySource` where you can. wasiverse serves those itself. A mount your own code serves calls that code each time the program opens, looks up, or lists a file. In Python each such call needs the interpreter's lock, and in Node JavaScript's thread, so runs side by side wait for each other there. The reads of a file on a mount served by path are not such calls, since the open takes the whole file. One long file costs little, and hundreds of short ones cost more.
 
-Put a limit of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the limit at 16 or fewer.
+Put a limit of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the limit at 16 or fewer. An open session holds its slot between its turns too, so there the limit must count open sessions and not calls.
 
 ```python
 import asyncio
@@ -270,7 +271,7 @@ asyncio.run(main())
 20 answers, the last 361
 ```
 
-[Node and Bun](node.md#many-calls-at-once) and [Rust](rust.md#many-calls-at-once) put the same limit in front of their calls. Node's `runAsync` has a pool of at most 16 workers and a queue of 256 calls yet to start, past which a call fails. Rust is blocking, as [Install](rust.md#install) says.
+[Node and Bun](node.md#many-calls-at-once) and [Rust](rust.md#many-calls-at-once) put the same limit in front of their calls. Node's `runAsync` has at most 16 places and a queue of 256 calls yet to start, past which a call fails. Rust is blocking, as [Install](rust.md#install) says.
 
 ### Planning Memory
 

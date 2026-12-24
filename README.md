@@ -332,7 +332,7 @@ with wasiverse.open_session("python") as session:
 ```
 
 ```text
-2,904.0 million instructions
+2,900.9 million instructions
     4.0 million instructions
     0.6 million instructions 'east'
 ```
@@ -369,7 +369,7 @@ for region in ["east", "west"]:
 ```
 
 ```text
-load 2,906.5 million instructions
+load 2,904.7 million instructions
 fork     3.7 million instructions 125
 fork     3.7 million instructions 210
 ```

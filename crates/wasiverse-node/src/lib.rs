@@ -9,6 +9,7 @@ mod convert;
 mod events;
 mod options;
 mod panics;
+mod places;
 mod planted;
 mod process;
 mod snapshots;
@@ -19,7 +20,7 @@ use crate::events::{Message, answer_of, file_event, message_of};
 use crate::options::SentBytes;
 use crate::panics::{barrier, panic_text};
 use crate::planted::planted;
-use crate::process::{acquire_worker_pool, begin_env_task};
+use crate::process::{acquire_worker_pool, begin_env_task, worker_pool};
 use crate::snapshots::NativeSnapshot;
 use crate::worker::{Stage, WorkerPool};
 use napi::bindgen_prelude::{AsyncTask, BufferSlice, Either};
@@ -28,7 +29,7 @@ use napi_derive::napi;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::tools::RunningCalls;
 use wasiverse::{
@@ -516,17 +517,22 @@ struct Stepped<T> {
     in_flight: Arc<AtomicBool>,
     /// A close asked for while a step was in flight, done when the step returns.
     close_requested: Arc<AtomicBool>,
-    stage: Steps,
+    steps: Steps,
 }
 
-/// Whether a run or a turn has taken a step yet.
+/// The steps a run or a turn takes on the workers.
 #[derive(Default)]
-struct Steps(AtomicBool);
+struct Steps {
+    /// Whether it has taken one yet.
+    taken: AtomicBool,
+    /// The number the last one waits under. The first job of a pool is number 1.
+    last: AtomicU64,
+}
 
 impl Steps {
     /// The stage of the step to be taken now.
     fn next(&self) -> Stage {
-        match self.0.swap(true, Ordering::AcqRel) {
+        match self.taken.swap(true, Ordering::AcqRel) {
             true => Stage::GoesOn,
             false => Stage::Starts,
         }
@@ -534,7 +540,14 @@ impl Steps {
 
     /// The next step is a new turn's first.
     fn begin_again(&self) {
-        self.0.store(false, Ordering::Release);
+        self.taken.store(false, Ordering::Release);
+    }
+
+    /// The run or the turn is stopped, so a step that still waits for a worker is taken now.
+    fn stopped(&self) {
+        if let Some(pool) = worker_pool() {
+            pool.stopped(self.last.load(Ordering::Acquire));
+        }
     }
 }
 
@@ -544,7 +557,7 @@ impl<T: Stepper> Stepped<T> {
             inner: Arc::new(Mutex::new(Some(value))),
             in_flight: Arc::new(AtomicBool::new(false)),
             close_requested: Arc::new(AtomicBool::new(false)),
-            stage: Steps::default(),
+            steps: Steps::default(),
         }
     }
 
@@ -617,8 +630,7 @@ impl<T: Stepper> Stepped<T> {
             step_ended(&inner, &in_flight, &close);
             Ok(outcome)
         };
-        let stage = self.stage.next();
-        step_on_worker(env, pool, stage, cancel, step).map_err(release)
+        step_on_worker(env, pool, &self.steps, cancel, step).map_err(release)
     }
 }
 
@@ -665,15 +677,16 @@ fn session_or_end<R>(session: &Session, f: impl FnOnce() -> Result<R>) -> Result
 fn step_on_worker(
     env: &mut Env,
     pool: &WorkerPool,
-    stage: Stage,
+    steps: &Steps,
     cancel: CancelHandle,
     step: impl FnOnce() -> std::thread::Result<Result<Message>> + Send + 'static,
 ) -> Result<JsObject> {
     let guard = begin_env_task(env, cancel)?;
     let ticket = pool
-        .reserve(stage)
+        .reserve(steps.next())
         .map_err(|r| coded_error("ERR_WASIVERSE_RUNTIME", r))?;
     let (deferred, promise) = env.create_deferred::<JsObject, _>()?;
+    steps.last.store(ticket.number(), Ordering::Release);
     ticket.submit(move || {
         let outcome = step().unwrap_or_else(|_| {
             Err(coded_error(
@@ -817,6 +830,7 @@ impl NativeRun {
     #[napi(catch_unwind)]
     pub fn cancel(&self) {
         self.cancel.cancel();
+        self.stepped.steps.stopped();
     }
 
     /// How long JavaScript may wait on the gate or the tool the last step handed out.
@@ -836,6 +850,7 @@ impl NativeRun {
     #[napi(catch_unwind)]
     pub fn close(&self) {
         self.cancel.cancel();
+        self.stepped.steps.stopped();
         self.stepped.close();
     }
 
@@ -864,7 +879,7 @@ pub struct NativeSession {
     session: Arc<Session>,
     program: String,
     turn_cancel: Mutex<CancelHandle>,
-    stage: Steps,
+    steps: Steps,
     running: RunningCalls,
     /// Waits for the session's end, off JavaScript's thread.
     end: wasiverse::internal::EndWatch,
@@ -903,7 +918,7 @@ impl NativeSession {
             running: session.running_calls(),
             session: Arc::new(session),
             turn_cancel: Mutex::new(CancelHandle::new()),
-            stage: Steps::default(),
+            steps: Steps::default(),
         }
     }
 
@@ -974,7 +989,7 @@ impl NativeSession {
         session_or_end(&self.session, || {
             self.session.start(&code, opts).map_err(lib_err)
         })?;
-        self.stage.begin_again();
+        self.steps.begin_again();
         if let Ok(mut slot) = self.turn_cancel.lock() {
             *slot = cancel;
         }
@@ -1022,8 +1037,7 @@ impl NativeSession {
                     .map_err(lib_err)
             }))
         };
-        let stage = self.stage.next();
-        step_on_worker(&mut env, &pool, stage, self.cancel_handle(), step)
+        step_on_worker(&mut env, &pool, &self.steps, self.cancel_handle(), step)
     }
 
     /// Answer the event the last step handed JavaScript. `bytes` are a file read's or a host
@@ -1055,6 +1069,7 @@ impl NativeSession {
     #[napi(catch_unwind)]
     pub fn cancel_turn(&self) {
         self.cancel_handle().cancel();
+        self.steps.stopped();
     }
 
     #[napi(catch_unwind)]

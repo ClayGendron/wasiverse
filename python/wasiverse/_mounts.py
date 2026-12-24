@@ -40,7 +40,7 @@ from wasiverse._mount_common import (
 from wasiverse._mount_common import (
     _err_reply as _err_reply,
 )
-from wasiverse._process import process
+from wasiverse._process import hurry, process
 from wasiverse._types import Errno, Mount
 
 # The methods `_PathMountAdapter` calls on a `Mount` provider: the first group on every mount, the
@@ -1133,6 +1133,7 @@ class _MountDispatcher:
             with process().call_under_way(closes=True):
                 try:
                     left: asyncio.Future[None] = loop.run_in_executor(pool, leave)
+                    hurry(pool, leave)
                 except RuntimeError:
                     left = _on_a_thread(leave)
                 await drain(left, None)

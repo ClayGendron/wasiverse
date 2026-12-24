@@ -78,7 +78,7 @@ A program's `/` holds only the folders you grant or mount. A program that writes
 
 A private root has no limit on its size. A program can fill the disk that holds your temporary folder, as it can fill the disk of any writable grant. Where that matters, point `TMPDIR` at a disk or a volume with a size of its own.
 
-A process that is killed cannot remove its root, which may hold what the program wrote. The operating system lets go of its lock when it ends. A later call that makes a private root, in any process of your user's that uses the same temporary folder, sweeps for such folders. It removes them on a thread of its own, so the call does not wait.
+A process that is killed cannot remove its root, which may hold what the program wrote. The operating system lets go of its lock when it ends. A later call that makes a private root, in any process of your user's that uses the same temporary folder, sweeps for such folders. It removes them on a thread of its own, so the call does not wait. After a sweep that found none, the process does not look again for one second.
 
 - **What a sweep reads.** A sweep reads at most the first 65,536 entries of the temporary folder. It checks at most 16 roots among them. A root past those may never be found.
 - **What it removes.** It claims at most two roots. Taking a root's lock proves no process uses it. A removal that is cut short, as when its process ends first, keeps the folder's lock file, and a later sweep finishes it.

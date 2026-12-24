@@ -8,15 +8,18 @@ calls in a child process with a fail-safe timeout of 120 s, which is not a timin
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import os
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 import wasiverse
+from wasiverse import _process
 from wasiverse.tools import tool
 
 from tests._fixtures import (
@@ -280,6 +283,158 @@ _host.call(b"done")
         other.join()
     assert (done.exit_code, done.stderr) == (0, b"")
     assert max(wait for wait, at in waits if at > begun) < took / 2
+
+
+def test_a_short_async_call_ends_beside_long_ones_that_hold_every_place(
+    artifacts_ready: Path,
+) -> None:
+    """A program that has run for a while leaves its place to the next. So a short call ends while
+    as many programs as the process has places compute to their time limits."""
+    places = min(8, os.cpu_count() or 1)
+
+    async def main() -> tuple[bytes, int, list[Any]]:
+        await wasiverse.run_async("python", ["-c", "pass"])
+        loops = [
+            asyncio.create_task(
+                wasiverse.run_async("python", ["-c", "while True: pass"], timeout_s=20)
+            )
+            for _ in range(places)
+        ]
+        await asyncio.sleep(0.3)
+        quick = await wasiverse.run_async("python", ["-c", "print('quick')"])
+        still_ran = sum(not loop.done() for loop in loops)
+        for loop in loops:
+            loop.cancel()
+        return quick.stdout, still_ran, await asyncio.gather(*loops, return_exceptions=True)
+
+    output, still_ran, ended = asyncio.run(main())
+    assert (output, still_ran) == (b"quick\n", places)
+    assert all(isinstance(end, asyncio.CancelledError) for end in ended), ended
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["yet-to-start", "under-way"])
+def test_a_cancel_ends_a_call_that_waits_while_every_thread_is_held(
+    artifacts_ready: Path, started: bool
+) -> None:
+    """A call that is cancelled as it waits for a thread ends at once, though programs that
+    compute to their time limits hold every thread. So a timeout around a call bounds it."""
+
+    async def main() -> tuple[float, int, bool]:
+        answer = asyncio.Event()
+        called = asyncio.Event()
+
+        @tool
+        async def ask() -> int:
+            called.set()
+            await answer.wait()
+            return 1
+
+        async def run(code: str, **options: Any) -> wasiverse.Completed:
+            return await wasiverse.run_async("python", ["-c", code], executor=pool, **options)
+
+        def call() -> asyncio.Task[wasiverse.Completed]:
+            code = "from host import tools; tools.ask()" if started else "print(1)"
+            return asyncio.create_task(run(code, tools=[ask] if started else None))
+
+        await run("pass")
+        waits = call() if started else None
+        if started:
+            await asyncio.wait_for(called.wait(), 30)
+        both = asyncio.Barrier(3)
+        loops = [
+            asyncio.create_task(
+                run(
+                    "print(1, flush=True)\nwhile True: pass",
+                    timeout_s=20,
+                    on_output=lambda _: arrived.append(asyncio.create_task(both.wait())),
+                )
+            )
+            for _ in range(2)
+        ]
+        await asyncio.wait_for(both.wait(), 15)
+        answer.set()
+        waits = waits or call()
+        await asyncio.sleep(0.1)
+        waited = not waits.done()
+        begun = time.monotonic()
+        waits.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waits
+        took = time.monotonic() - begun
+        still_ran = sum(not loop.done() for loop in loops)
+        for loop in loops:
+            loop.cancel()
+        await asyncio.gather(*loops, return_exceptions=True)
+        return took, still_ran, waited
+
+    arrived: list[Any] = []
+    pool = _process._Workers(1)
+    try:
+        took, still_ran, waited = asyncio.run(main())
+    finally:
+        pool.shutdown()
+    assert (still_ran, waited) == (2, True)
+    assert took < 3, took
+
+
+def test_short_jobs_run_no_more_at_once_than_there_are_places() -> None:
+    """The threads of async calls run as many short jobs at once as there are places, and as many
+    again when those run for long. Each job's result, or its error, is its own future's, and one
+    cancelled as it waits never runs."""
+    workers = _process._Workers(2)
+    count = threading.Lock()
+    at_once: set[int] = set()
+    seen: list[tuple[int, float]] = []
+
+    def job(n: int, *, takes: float) -> int:
+        began = time.monotonic()
+        with count:
+            at_once.add(n)
+            now = len(at_once)
+        time.sleep(takes)
+        with count:
+            at_once.discard(n)
+            seen.append((now, time.monotonic() - began))
+        return 100 // n
+
+    jobs = [workers.submit(job, n, takes=0.002) for n in range(1, 61)]
+    assert [j.result(30) for j in jobs] == [100 // n for n in range(1, 61)]
+    # A machine too busy to run them may hold one up for long, and it leaves its place then.
+    assert max(took for _, took in seen) > 0.01 or max(now for now, _ in seen) == 2, seen
+    seen.clear()
+    jobs = [workers.submit(job, n, takes=0.3) for n in range(1, 7)]
+    time.sleep(0.15)
+    assert jobs[5].cancel() and not jobs[3].cancel()
+    assert [j.result(30) for j in jobs[:5]] == [100, 50, 33, 25, 20]
+    assert (len(seen), max(now for now, _ in seen)) == (5, 4), seen
+    with pytest.raises(ZeroDivisionError):
+        workers.submit(job, 0, takes=0).result(30)
+    workers.shutdown()
+    with pytest.raises(RuntimeError):
+        workers.submit(job, 1, takes=0)
+
+
+def test_jobs_that_wait_as_no_more_threads_start_are_all_ended() -> None:
+    """Python starts no more threads for an executor as it exits. The jobs taken in before then
+    all run on the threads there are, and a shutdown that cancels leaves none waiting."""
+    for cancels in (False, True):
+        workers = _process._Workers(2)
+        both_run = threading.Barrier(3, timeout=30)
+        go_on = threading.Event()
+
+        def hold(both_run: threading.Barrier = both_run, go_on: threading.Event = go_on) -> None:
+            both_run.wait()
+            go_on.wait(30)
+
+        first = [workers.submit(hold) for _ in range(2)]
+        both_run.wait()
+        # Each runs for so long that it leaves its place, and a thread more is asked for.
+        waiting = [workers.submit(time.sleep, 0.03) for _ in range(12)]
+        workers.shutdown(wait=False, cancel_futures=cancels)
+        go_on.set()
+        ended = concurrent.futures.wait([*first, *waiting], timeout=30)
+        assert not ended.not_done, (cancels, len(ended.not_done))
+        assert [job.cancelled() for job in waiting] == [cancels] * 12
 
 
 @pytest.mark.parametrize("work", ["busy", "sleeping"])

@@ -58,7 +58,7 @@ RefusedAt = Literal["call", "close", "sync", "end"]
 RefusedCause = Literal["read-only", "denied", "fault", "limit", "stopped"]
 
 
-def _default_async_workers() -> int:
+def _default_async_places() -> int:
     return min(8, os.cpu_count() or 1)
 
 
