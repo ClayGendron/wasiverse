@@ -12,8 +12,8 @@ tests/test_main.py::test_model_rebuild_already_rebuilt_by_other_thread
 [pydantic-smoke/no-asyncio-loop]
 tests/test_validate_call.py::test_async
 tests/test_validate_call.py::test_async_func
-tests/test_validate_call.py::test_json_schema_custom_title
-tests/test_validators.py::test_annotated_validator_after
+tests/test_validate_call.py::test_json_schema
+tests/test_validate_call.py::test_validate_call_defer_build
 
 [pydantic-smoke/package-in-zip]
 tests/test_root_model.py::test_type_checking_model_dump_signature_in_sync_with_base_model

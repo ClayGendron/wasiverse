@@ -8,9 +8,6 @@ joblib/test/test_hashing.py::test_hash_memmap[True]
 [joblib-smoke/no-processes]
 joblib/test/test_hashing.py::test_hashes_stay_the_same_with_numpy_objects
 
-[joblib-smoke/wasi-mkdir]
-joblib/test/test_disk.py::test_mkdirp
-
 [joblib-r/joblib-cache-clock]
 joblib/test/test_memory.py::TestCacheValidationCallback::test_memory_expires_after
 joblib/test/test_memory.py::TestCacheValidationCallback::test_memory_only_cache_long_run

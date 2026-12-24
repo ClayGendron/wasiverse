@@ -54,12 +54,6 @@ match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessin
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
-id = "wasi-mkdir"
-group = "joblib-smoke"
-match = "DID NOT RAISE <class 'OSError'>"
-reason = "joblib's mkdirp test expects OSError where WASI's file system answers otherwise (README)"
-
-[[expected]]
 id = "joblib-cache-clock"
 group = "joblib-r"
 match = "assert 12 == 2$|^assert not True$|^assert False$|^assert 0\\.3 < 0\\.3$"
