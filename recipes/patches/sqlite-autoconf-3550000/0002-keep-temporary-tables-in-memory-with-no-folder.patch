@@ -1,5 +1,5 @@
 diff --git a/sqlite3.c b/sqlite3.c
-index 21ce7df..722b020 100644
+index 21ce7df..63f9f77 100644
 --- a/sqlite3.c
 +++ b/sqlite3.c
 @@ -19006,6 +19006,9 @@ struct sqlite3 {
@@ -12,7 +12,43 @@ index 21ce7df..722b020 100644
    int nextPagesize;             /* Pagesize after VACUUM if >0 */
    i64 nChange;                  /* Value returned by sqlite3_changes() */
    i64 nTotalChange;             /* Value returned by sqlite3_total_changes() */
-@@ -195351,6 +195354,17 @@ SQLITE_PRIVATE int sqlite3Checkpoint(sqlite3 *db, int iDb, int eMode, int *pnLog
+@@ -48196,6 +48199,25 @@ static int fillInUnixFile(
+   return rc;
+ }
+ 
++#ifdef __wasi__
++#include <wasi/api.h>
++/*
++** Return true if a file may be made in directory zDir.  access() says so of
++** a directory that the sandbox gave for reading only.  A descriptor of the
++** directory holds what may be done there, and to ask it makes no file.
++*/
++static int unixMayMakeFile(const char *zDir){
++  __wasi_fdstat_t st;
++  int bMay;
++  int fd = osOpen(zDir, O_RDONLY|O_DIRECTORY, 0);
++  if( fd<0 ) return 0;
++  bMay = __wasi_fd_fdstat_get(fd, &st)==0
++      && (st.fs_rights_base & __WASI_RIGHTS_PATH_CREATE_FILE)!=0;
++  osClose(fd);
++  return bMay;
++}
++#endif
++
+ /*
+ ** Return the name of a directory in which to put temporary files.
+ ** If no suitable temporary file directory can be found, return NULL.
+@@ -48226,6 +48248,9 @@ static const char *unixTempFileDir(void){
+      && osStat(zDir, &buf)==0
+      && S_ISDIR(buf.st_mode)
+      && osAccess(zDir, 03)==0
++#ifdef __wasi__
++     && unixMayMakeFile(zDir)
++#endif
+     ){
+       return zDir;
+     }
+@@ -195351,6 +195376,17 @@ SQLITE_PRIVATE int sqlite3Checkpoint(sqlite3 *db, int iDb, int eMode, int *pnLog
  */
  SQLITE_PRIVATE int sqlite3TempInMemory(const sqlite3 *db){
  #if SQLITE_TEMP_STORE==1

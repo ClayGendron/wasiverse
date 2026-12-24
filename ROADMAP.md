@@ -94,6 +94,8 @@ Version 0.1.3 fixes faults and edges a caller can meet, hardens the sandbox, and
 - **A faster check of a file.** The SHA-256 of the processor is used on Windows on Arm, where the crate that computes it cannot ask the system for it yet.
 - **Host files and downloads.** On Windows a missing `root=` folder is made through held handles.
 - **Renames.** A rename of a missing name to a path under a file is ENOTDIR on a grant and a memory mount, as on Linux and on a mount by path. It is ENOENT there now, and the rename fails either way.
+- **What `access` says.** `os.access(folder, os.W_OK)` is false of a folder the program may only read, as on Linux. It is true there now, and a write is refused all the same.
+- **A session's lifetime.** An async turn that still waits for a place as its session's `lifetime_s` passes is answered at once. It is answered now when a place is free.
 - **Python's end.** An object of a C library that writes only as it is freed, such as the open `xmlfile` of `lxml`, ends before the file it writes to is closed. So does an object that is held in a NumPy array of objects. The end looks at each object the program still holds, which takes 64 ms after a workbook of 4.6 MB is written. It can skip those of types that need no finalizer.
 - **SQLite's random numbers.** `random()` and `randomblob()` differ in each run and in each start from a snapshot, and follow a seed the caller gives. SQLite takes its seed from the time now, so two runs in the same second give the same numbers.
 - **Perl's `Archive::Tar`.** It unpacks an archive, and leaves out the change of a file's owner that the sandbox has none of. It stops there now.

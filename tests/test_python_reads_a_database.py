@@ -29,9 +29,6 @@ for name in ("/d/sales.db", "file:/d/sales.db?mode=ro"):
 """
 
 
-READ_ALL = "sqlite3.connect('/d/sales.db').execute('select count(*) from t').fetchall()"
-
-
 def sales(folder: Path) -> Path:
     path = folder / "sales.db"
     db = sqlite3.connect(path)
@@ -89,20 +86,55 @@ print(len(got), got == sorted(got))
     assert printed(wasiverse.run("python", ["-c", code])) == "100000 True\n"
 
 
+@pytest.mark.parametrize("held", ["folder", "memory"])
+def test_a_temporary_table_needs_no_folder_to_write_in_where_the_working_folder_is_read_only(
+    held: str, tmp_path: Path, artifacts_ready: Path
+) -> None:
+    """More rows than the cache holds go into the table. Nothing is asked of the folder that it
+    would refuse, so the record of the run names no refusal."""
+    code = """
+import sqlite3
+db = sqlite3.connect(":memory:")
+db.execute("create temp table t(a)")
+db.executemany("insert into t values (?)", (("x" * 500,) for _ in range(20000)))
+db.commit()
+db.execute("vacuum")
+print(*db.execute("select count(*) from t").fetchone())
+"""
+    mounts = (
+        {"grants": [wasiverse.Grant(tmp_path, "/d")]}
+        if held == "folder"
+        else {"mounts": [wasiverse.Mount(wasiverse.MemorySource({"a.txt": b"a"}), "/d")]}
+    )
+    done = wasiverse.run("python", ["-c", code], cwd="/d", **mounts)
+    assert printed(done) == "20000\n"
+    assert done.files.refused_total == 0, done
+
+
 def test_a_database_in_wal_mode_opens_once_its_mode_is_changed(
     tmp_path: Path, artifacts_ready: Path
 ) -> None:
     db = sqlite3.connect(sales(tmp_path))
-    code = f"import sqlite3; print({READ_ALL})"
-    for mode, writable in [("wal", False), ("wal", True), ("delete", False)]:
+    alone = "db.execute('pragma locking_mode=exclusive')\n"
+    for mode, writable, first in [
+        ("wal", False, ""),
+        ("wal", False, alone),
+        ("wal", True, ""),
+        ("wal", True, alone),
+        ("delete", False, ""),
+    ]:
         db.execute(f"pragma journal_mode={mode}")
         db.commit()
+        db.close()
+        code = f"import sqlite3\ndb = sqlite3.connect('/d/sales.db')\n{first}"
+        code += "print(db.execute('select count(*) from t').fetchall())"
         grant = wasiverse.Grant(tmp_path, "/d", writable=writable)
         done = wasiverse.run("python", ["-c", code], grants=[grant])
-        if mode == "wal":
-            assert done.stderr.endswith(b"OperationalError: unable to open database file\n"), done
-        else:
+        if mode == "delete" or (writable and first):
             assert printed(done) == f"[({ROWS},)]\n"
+        else:
+            assert done.stderr.endswith(b"OperationalError: unable to open database file\n"), done
+        db = sqlite3.connect(tmp_path / "sales.db")
     db.close()
 
 
