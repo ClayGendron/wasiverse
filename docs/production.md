@@ -146,7 +146,7 @@ Node and Bun and Rust make, save, and load a snapshot as [Node and Bun](node.md#
 
 `import wasiverse` starts nothing. The engine, the part that runs programs, starts at the first call that needs it, and it belongs to the process that started it.
 
-A server that starts worker processes by forking must make its first wasiverse call in each worker, after the fork. A worker forked from a parent that already ran a program cannot run one. Its call raises `RuntimeError`, whose message names the fork and says to make the first call after it or to start the worker with the spawn method.
+A server that starts worker processes by forking must make its first wasiverse call in each worker, after the fork. A worker forked from a parent that already ran a program cannot run one. Its call raises `RuntimeError`, whose message names the fork and says to make the first call after it or to start the worker with the spawn method. `Snapshot.load` runs no program, so a server may load a saved snapshot before the fork, and every worker can start from it.
 
 After its first call that runs a program, a process has threads of wasiverse's own. One keeps time for the limits, and it lives as long as the process. In Python, a blocking call on the main thread starts one more, which waits for Ctrl-C and stays for the next such call. A call that makes a private root may start one more, which removes roots that killed processes left behind, and ends when it is done. Python 3.12 and later warns at `os.fork()` in a process with more than one thread, so a fork after a wasiverse call gives a `DeprecationWarning`. Under `-W error` the warning is an error. The spawn method, or a fork before the first call, avoids both.
 

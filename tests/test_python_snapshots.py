@@ -8,6 +8,8 @@ import ast
 import asyncio
 import os
 import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -639,6 +641,32 @@ def test_a_saved_snapshot_loads_and_runs(
     here = wasiverse.run("python", ["-c", "print(f())"], snapshot=namespace_snapshot)
     there = wasiverse.run("python", ["-c", "print(f())"], snapshot=loaded)
     assert _ok(there) == _ok(here) == "1\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the system has no fork")
+def test_a_saved_snapshot_loaded_before_a_fork_serves_the_workers(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A server may load its snapshot once and fork its workers after, since a load runs no
+    program."""
+    wasiverse.make_snapshot("python", "x = 41").save(tmp_path / "saved")
+    script = """
+import os, sys, wasiverse
+snapshot = wasiverse.Snapshot.load(sys.argv[1])
+for _ in range(2):
+    worker = os.fork()
+    if not worker:
+        done = wasiverse.run("python", ["-c", "print(x + 1)"], snapshot=snapshot)
+        os._exit(0 if done.stdout == b"42\\n" else 3)
+    assert os.waitstatus_to_exitcode(os.waitpid(worker, 0)[1]) == 0
+"""
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script, str(tmp_path / "saved")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
 
 
 def test_a_snapshot_is_checked_in_the_store_it_was_made_from(
