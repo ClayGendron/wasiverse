@@ -42,12 +42,6 @@ group = "pillow"
 match = "has no attribute '__file__'"
 reason = "PIL._imaging is a builtin module, without __file__ (README)"
 
-[[expected]]
-id = "open-empty-path"
-group = "pillow"
-match = "Is a directory: ''"
-reason = "in the guest open('') answers IsADirectoryError (EISDIR), where the test expects FileNotFoundError (README)"
-
 [[not_selected]]
 files = ["checks/32bit_segfault_check.py"]
 reason = "a script, not a test: on a 32-bit Python it asks for a 999,999-square image so that a native build raises MemoryError instead of crashing; pytest reports that expected MemoryError as a collection error. In the guest it raises MemoryError, as the script means (EXECUTED, the build)"
