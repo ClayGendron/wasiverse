@@ -94,7 +94,7 @@ It is not GNU gawk. It has no `gensub`, `strftime`, `systime`, `asort`, `BEGINFI
 
 `sqlite3` is the SQLite 3.55.0 shell, with FTS5, JSON1, R-Tree, the math functions, and `STRICT` tables. Use it to query a database file in a granted folder, or to load CSV and answer questions with SQL.
 
-It has no file locking. Two runs must not write one database at the same time. A database in a read-only folder can be read and not written. `.shell`, `.system`, and output pipes fail with a message that names the sandbox, and it cannot load extensions. There is no home folder. It reads no `~/.sqliterc` and says so on standard error.
+It has no file locking. Two runs must not write one database at the same time. A database in a read-only folder can be read and not written. A database in WAL mode does not open. `.shell`, `.system`, and output pipes fail with a message that names the sandbox, and it cannot load extensions. There is no home folder. It reads no `~/.sqliterc` and says so on standard error.
 
 ## rg
 

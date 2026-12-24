@@ -452,7 +452,8 @@ def _get_filename(self, fullname):
     if held is None:
         _kept.clear()
         held = _read(self, fullname)
-        if held[3] is not None:
+        # A relative archive name says another file once the working folder changes.
+        if held[3] is not None and self.archive.startswith("/"):
             _kept[place] = self._get_files(), held
     return held[0]
 

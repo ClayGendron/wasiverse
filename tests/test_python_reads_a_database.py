@@ -121,6 +121,9 @@ print(len(got), got == sorted(got))
 def test_a_large_sort_goes_to_a_file_where_there_is_a_folder_for_one(artifacts_ready: Path) -> None:
     """Forty megabytes are sorted. In a file they leave the memory to the program, as they do in
     CPython, so a run whose memory limit is lower than the sort is large still ends well."""
-    held, filed = (wasiverse.run("python", ["-c", LARGE_SORT], root=r) for r in (False, True))
+    held, filed = (
+        wasiverse.run("python", ["-c", LARGE_SORT], root=root, max_file_calls=100_000)
+        for root in (False, True)
+    )
     assert printed(held) == printed(filed) == "200000 True\n"
     assert filed.peak_memory_bytes < held.peak_memory_bytes - (30 << 20), (held, filed)

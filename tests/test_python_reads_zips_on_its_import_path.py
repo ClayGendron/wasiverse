@@ -605,3 +605,27 @@ print(module.WHO)
 def test_code_read_before_an_archive_was_replaced_is_not_run(artifacts_ready: Path) -> None:
     """The archive's bytecode is the same bytes in both, and is older than the second's source."""
     assert printed(python(STALE_BYTECODE, root=True)) == "new\n"
+
+
+MOVED = """
+import importlib.util, os, py_compile, sys, zipfile
+for folder in ("/one", "/two"):
+    os.mkdir(folder)
+    open("/m.py", "w").write(f"WHO = {folder!r}")
+    py_compile.compile("/m.py", "/m.pyc", dfile="m.py", doraise=True)
+    with zipfile.ZipFile(folder + "/a.zip", "w") as z:
+        z.write("/m.pyc", "m.pyc")
+os.chdir("/one")
+sys.path.append("a.zip")
+spec = importlib.util.find_spec("m")
+os.chdir("/two")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(module.WHO)
+"""
+
+
+def test_an_archive_named_from_the_working_folder_is_read_where_the_program_is(
+    artifacts_ready: Path,
+) -> None:
+    assert printed(python(MOVED, root=True)) == "/two\n"
