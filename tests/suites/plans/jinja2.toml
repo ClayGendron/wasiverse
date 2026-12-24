@@ -47,8 +47,19 @@ outcome = "error"
 match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator"
 reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at teardown (README)"
 collector_moves = [
+    "tests/test_async.py::TestAsyncForLoop::test_call_in_loop",
+    "tests/test_async.py::TestAsyncForLoop::test_scoping_bug",
+    "tests/test_async.py::test_async_extend[asyncio]",
+    "tests/test_async.py::test_blocks_generate_async[asyncio]",
+    "tests/test_async.py::test_chainable_undefined_aiter[asyncio]",
+    "tests/test_async.py::test_native_async[asyncio]",
+    "tests/test_async_filters.py::test_bool_select[<lambda>0]",
     "tests/test_async_filters.py::test_custom_async_filter[asyncio]",
     "tests/test_async_filters.py::test_custom_async_iteratable_filter[asyncio-<lambda>0]",
+    "tests/test_async_filters.py::test_empty_map",
+    "tests/test_async_filters.py::test_groupby_case[True-A: 3\\na: 1\\nb: 2\\n]",
+    "tests/test_async_filters.py::test_groupby_tuple_index[<lambda>1]",
+    "tests/test_async_filters.py::test_join_attribute[<lambda>0]",
     "tests/test_async_filters.py::test_join_attribute[<lambda>1]",
     "tests/test_async_filters.py::test_simple_reject[<lambda>0]",
     "tests/test_async_filters.py::test_simple_select_attr[<lambda>0]",
@@ -56,6 +67,8 @@ collector_moves = [
     "tests/test_async_filters.py::test_sum[<lambda>0]",
     "tests/test_async_filters.py::test_sum[<lambda>1]",
     "tests/test_async_filters.py::test_sum_attributes[<lambda>0]",
+    "tests/test_async_filters.py::test_unique_with_async_gen",
+    "tests/test_inheritance.py::TestInheritance::test_invalid_required",
 ]
 
 [[expected]]
@@ -65,9 +78,11 @@ match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ig
 reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at teardown (README)"
 collector_moves = [
     "tests/test_async_filters.py::test_custom_async_iteratable_filter[asyncio-<lambda>0]",
+    "tests/test_async_filters.py::test_empty_map",
     "tests/test_async_filters.py::test_groupby_tuple_index[<lambda>1]",
     "tests/test_async_filters.py::test_simple_select_attr[<lambda>1]",
     "tests/test_async_filters.py::test_sum[<lambda>1]",
+    "tests/test_debug.py::TestDebug::test_runtime_error",
     "tests/test_ext.py::TestExtensions::test_debug",
     "tests/test_ext.py::TestExtensions::test_extend_late",
     "tests/test_ext.py::TestExtensions::test_streamfilter_extension",

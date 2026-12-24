@@ -47,6 +47,12 @@ match = "expected str, bytes or os\\.PathLike object, not NoneType|^OSError:$|ch
 reason = "reportlab's tests find their data folder beside the installed package (testutils sets testsFolder from reportlab.__path__); the product's reportlab is in the zip, so it is None, and a test that walks reportlab's own folder finds a zip (README)"
 
 [[expected]]
+id = "no-font-folder"
+group = "reportlab-r"
+match = "ValueError: Font search path is empty!"
+reason = "the test looks through the system's folders of fonts, and the sandbox has none"
+
+[[expected]]
 id = "importlib-module-names"
 group = "reportlab-r"
 match = "'Tests\\.misc\\.l.*gTools_test\\.A' == 'loggingTools_test\\.A'|'tests\\.test_utils\\.X object' == 'test_utils\\.X object'|<FunctionWrapper at \\w+ for function at \\w+> is not None|No module named 'test_platypus_xref'"
