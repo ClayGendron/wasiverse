@@ -71,7 +71,7 @@ fn snapshot_of(len: usize) -> Arc<SnapshotMemory> {
     let mut bytes = vec![0; len];
     bytes[0] = 5;
     bytes[len - 1] = 6;
-    Arc::new(SnapshotMemory::new(bytes))
+    Arc::new(SnapshotMemory::of(bytes))
 }
 
 /// Start the program, and give the run as it waits for the host with the two bytes it sent.
@@ -205,19 +205,19 @@ fn each_start_has_the_snapshots_memory_and_its_writes_reach_no_other() {
     }
 }
 
-/// A snapshot started from once is copied, and has no second copy of its memory made for it. A
-/// pool clears its pages by what it put there itself, so there every start copies.
+/// A snapshot's memory is held once, in its file, and each start maps it. A pool clears its pages by
+/// what it put there itself, so there every start copies.
 #[test]
-fn from_the_second_start_on_a_snapshot_is_mapped_and_not_copied() {
+fn a_snapshot_is_held_once_and_every_start_maps_it() {
     let _alone = alone();
     let sandbox = engine(PoolConfig::on_demand());
     let snapshot = snapshot();
+    let itself = where_shared((1, 1));
+    assert_eq!(mapped_and_held(), itself);
     let (first, _) = started(&sandbox, Some(&snapshot));
-    assert_eq!(mapped_and_held(), (0, 0));
+    assert_eq!(mapped_and_held(), where_shared((2, 1)));
     let (second, _) = started(&sandbox, Some(&snapshot));
-    assert_eq!(mapped_and_held(), where_shared((1, 1)));
-    let (third, _) = started(&sandbox, Some(&snapshot));
-    let one_file = where_shared((2, 1));
+    let one_file = where_shared((3, 1));
     assert_eq!(mapped_and_held(), one_file, "the starts share one file");
     drop(snapshot);
     let no_file = where_shared((2, 0));
@@ -226,7 +226,7 @@ fn from_the_second_start_on_a_snapshot_is_mapped_and_not_copied() {
         no_file,
         "the file goes with the snapshot"
     );
-    for run in [first, second, third] {
+    for run in [first, second] {
         assert_eq!(finished(run).0, Termination::Exited(0));
     }
     assert_eq!(mapped_and_held(), (0, 0));
@@ -236,18 +236,18 @@ fn from_the_second_start_on_a_snapshot_is_mapped_and_not_copied() {
     let runs: Vec<_> = (0..3)
         .map(|_| started(&pooled, Some(&snapshot)).0)
         .collect();
-    assert_eq!(mapped_and_held(), (0, 0));
+    assert_eq!(mapped_and_held(), itself);
     drop(runs);
 }
 
-/// Starts at once from one snapshot: some copy while one makes the file, and all are right.
+/// Starts at once from one snapshot are all right.
 #[test]
 fn starts_at_the_same_time_from_one_snapshot_are_all_right() {
     let _alone = alone();
     let sandbox = engine(PoolConfig::on_demand());
     let mut bytes = vec![3; 256 * PAGE];
     bytes[256 * PAGE - 1] = 4;
-    let snapshot = Arc::new(SnapshotMemory::new(bytes));
+    let snapshot = Arc::new(SnapshotMemory::of(bytes));
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
@@ -261,15 +261,15 @@ fn starts_at_the_same_time_from_one_snapshot_are_all_right() {
     });
 }
 
-/// Sessions start as runs do: mapped from the second on where each has memory of its own, and
-/// always copied in a pool, whose next program must find nothing of the snapshot.
+/// Sessions start as runs do: mapped where each has memory of its own, and copied in a pool, whose
+/// next program must find nothing of the snapshot.
 #[test]
 fn sessions_from_one_snapshot_share_it_outside_a_pool_alone() {
     let _alone = alone();
     let snapshot = snapshot();
     let sandbox = engine(PoolConfig::on_demand());
     let mut open = Vec::new();
-    for mapped in [(0, 0), (1, 1), (2, 1)] {
+    for mapped in [(2, 1), (3, 1)] {
         open.push(session(&sandbox, Some(&snapshot)));
         assert_eq!(mapped_and_held(), where_shared(mapped));
     }
@@ -286,7 +286,7 @@ fn sessions_from_one_snapshot_share_it_outside_a_pool_alone() {
     let snapshot = self::snapshot();
     for _ in 0..3 {
         let mut one = session(&pooled, Some(&snapshot));
-        assert_eq!(mapped_and_held(), (0, 0));
+        assert_eq!(mapped_and_held(), where_shared((1, 1)));
         assert_eq!(turn(&mut one), 5);
         drop(one);
         // The next program in the one slot has its own memory, and zeros in a page it adds.
@@ -316,7 +316,7 @@ fn memory_past_a_shorter_snapshot_is_zeros() {
 }
 
 /// Each shared snapshot holds an open file, so only so many are shared at once, and never a small
-/// one. A start past them copies, until a shared one is dropped.
+/// one. One past them is kept apart, and its starts copy, until a shared one is dropped.
 #[test]
 fn only_so_many_snapshots_hold_a_file() {
     let _alone = alone();
@@ -329,11 +329,9 @@ fn only_so_many_snapshots_hold_a_file() {
     let small = snapshot_of(LEN - PAGE);
     let mut snapshots: Vec<_> = (0..MOST_SHARED_SNAPSHOTS + 2).map(|_| snapshot()).collect();
     for snapshot in std::iter::once(&small).chain(&snapshots) {
-        for _ in 0..3 {
-            start(snapshot);
-        }
+        start(snapshot);
     }
-    let held = |files| assert_eq!(mapped_and_held(), where_shared((0, files)));
+    let held = |files| assert_eq!(mapped_and_held(), where_shared((files, files)));
     held(MOST_SHARED_SNAPSHOTS);
     let last = snapshots.pop().unwrap();
     snapshots.remove(0);
@@ -400,24 +398,24 @@ fn starts_copy_while_no_file_can_be_opened_and_share_after() {
         );
     }
     let sandbox = engine(PoolConfig::on_demand());
+    drop(started(&sandbox, None));
+    let mut taken = Vec::new();
+    while let Ok(file) = std::fs::File::open("/dev/null") {
+        taken.push(file);
+    }
     let snapshot = snapshot();
     let start = || {
         let (run, sent) = started(&sandbox, Some(&snapshot));
         assert_eq!(sent, [5, 6]);
         run
     };
-    drop(start());
-    let mut taken = Vec::new();
-    while let Ok(file) = std::fs::File::open("/dev/null") {
-        taken.push(file);
-    }
     for _ in 0..3 {
         drop(start());
     }
     drop(taken);
     assert_eq!(mapped_and_held(), (0, 0));
     let _shares = start();
-    assert_eq!(mapped_and_held(), (1, 1));
+    assert_eq!(mapped_and_held(), (2, 1));
 }
 
 /// Have the kernel refuse this thread, and no other, each mapping of `len` bytes at a set address
@@ -475,17 +473,17 @@ fn starts_copy_once_the_kernel_refused_a_mapping() {
             scope.spawn(|| {
                 let sandbox = engine(PoolConfig::on_demand());
                 let snapshot = snapshot();
-                drop(started(&sandbox, Some(&snapshot)));
+                drop(started(&sandbox, None));
                 refuse_mappings(LEN, refused);
-                let second = try_started_as(PROGRAM, &sandbox, Some(&snapshot));
-                let fault = second.err().unwrap_or_default();
+                let first = try_started_as(PROGRAM, &sandbox, Some(&snapshot));
+                let fault = first.err().unwrap_or_default();
                 let no_memory = format!("code: {}", libc::ENOMEM);
                 assert_eq!(fault.contains(&no_memory), refused.len() == 2, "{fault}");
                 assert_eq!(fault.is_empty(), refused.len() == 1, "{fault}");
                 for _ in 0..2 {
                     let (run, sent) = started(&sandbox, Some(&snapshot));
                     assert_eq!(sent, [5, 6]);
-                    assert_eq!(mapped_and_held(), (0, 0));
+                    assert_eq!(mapped_and_held(), (1, 1));
                     drop(run);
                 }
             });

@@ -3,7 +3,7 @@
 # unpacked from its pinned tarball, every C LAPACK subroutine made to return void by
 # scripts/openblas_make_void.py, copied, built in the copy with make (the unpacked tree stays as
 # the script left it, whatever make writes) through scripts/wasi-cc, and installed under build/openblas-wasi/.
-# The five WASI fixes are make variables and one empty stand-in header, never a patch. Then the
+# The WASI fixes are make variables and two stand-in headers, never a patch. Then the
 # link-whole gate: every object of the archive linked into a throwaway module, and the step stops on
 # any `signature mismatch`. Needs step 10.
 set -eu
@@ -27,10 +27,11 @@ cp -Rp "$SRC" "$WORK"
 # NUM_THREADS, pinned too). HOSTCC builds OpenBLAS's getarch for the build host. c_check names NM
 # and OBJCOPY after the wrapper's folder; libs, netlib and install never run them.
 #   ARCH=wasm, -DARCH_WASM   OpenBLAS knows wasm only through __EMSCRIPTEN__
-#   -D_WASI_EMULATED_MMAN    its buffer is mmap'd: wasi-libc's emulation (malloc), linked at step 60
+#   -D_WASI_EMULATED_MMAN    memory.c includes <sys/mman.h>, which is an error without it
 #   -DNO_SYSV_IPC            no System V shared memory
 #   -include sched.h         its one WASI call, sched_yield, which python.wasm already imports
-#   recipes/openblas-include an empty <sys/ipc.h>, which memory.c includes outside its guard
+#   recipes/openblas-include an empty <sys/ipc.h>, which memory.c includes outside its guard, and
+#                            a <sys/mman.h> whose mmap fails, so its buffer comes from malloc
 # WASM128_GENERIC compiles OpenBLAS's kernels with -msimd128, wasm's 128-bit SIMD.
 CFLAGS="-O2 -ffile-prefix-map=$HERE=/wasi-python-build -D_WASI_EMULATED_SIGNAL"
 CFLAGS="$CFLAGS -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID -D_WASI_EMULATED_MMAN"

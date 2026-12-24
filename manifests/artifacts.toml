@@ -182,6 +182,10 @@ size_bytes = 846993
 path = "guests/jq/patches/0001-wasi-skip-dirs-repl-history.patch"
 sha256 = "7fa27d093696a9c7052a7ebf31211d8422aaf6b107fe7ce1277f2cf65dd1d511"
 
+[[programs.patches]]
+path = "guests/jq/patches/0002-wasi-definitions-read-by-the-build.patch"
+sha256 = "8b6a037c60b62eea6c2e2136933816acb9550d777f588df6190d89bbea9c0743"
+
 [[programs]]
 name = "awk"
 aliases = []

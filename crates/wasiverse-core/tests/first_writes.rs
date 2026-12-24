@@ -199,11 +199,10 @@ fn a_start_from_a_snapshot_has_the_pages_copied_that_such_starts_wrote() {
     let sandbox = engine();
     let mut bytes = vec![0; SMALLEST_SHARED_SNAPSHOT];
     (bytes[0], bytes[65536]) = (5, 6);
-    let snapshot = Arc::new(SnapshotMemory::new(bytes));
-    // The first start copies the whole snapshot, so only the later ones say which pages they wrote.
-    let kib = copied_at_starts(&sandbox, Some(&snapshot), SNAPSHOT, LOOKED_AT + 3, 11);
-    assert_eq!(kib[..=LOOKED_AT], [0; LOOKED_AT + 1]);
-    assert_eq!(kib[LOOKED_AT + 1..], [WRITTEN; 2]);
+    let snapshot = Arc::new(SnapshotMemory::of(bytes));
+    let kib = copied_at_starts(&sandbox, Some(&snapshot), SNAPSHOT, LOOKED_AT + 2, 11);
+    assert_eq!(kib[..LOOKED_AT], [0; LOOKED_AT]);
+    assert_eq!(kib[LOOKED_AT..], [WRITTEN; 2]);
     // The program's own starts are other starts.
     assert_eq!(copied_at_starts(&sandbox, None, OWN, 1, 2), [0]);
 }
@@ -315,7 +314,7 @@ fn nearly_the_programs_own() -> Arc<SnapshotMemory> {
         bytes[n * 65536] = 1;
     }
     (bytes[0], bytes[5 * 65536 + 5000]) = (5, 6);
-    Arc::new(SnapshotMemory::new(bytes))
+    Arc::new(SnapshotMemory::of(bytes))
 }
 
 #[test]
@@ -365,7 +364,7 @@ fn a_program_with_a_start_section_has_the_whole_snapshot_copied_each_time() {
     let pooled = SandboxEngine::with_ticker(pool, cache, EpochTicker::manual()).unwrap();
     let wasm = wat::parse_str(marks).unwrap();
     let (module, _) = pooled.load_or_compile_wasm(&wasm, None).unwrap();
-    let snapshot = Arc::new(SnapshotMemory::new(vec![0; 17 * 65536]));
+    let snapshot = Arc::new(SnapshotMemory::of(vec![0; 17 * 65536]));
     for _ in 0..12 {
         let config = RunConfig {
             entrypoint: Entrypoint::ReactorRun,

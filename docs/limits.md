@@ -9,7 +9,7 @@ A model's code is untrusted code. It may loop forever, print a gigabyte, or ask 
 | Limit | Start with | Why |
 |---|---|---|
 | `timeout_s` | 10 | A person is waiting. It also catches a program that waits, which fuel does not count. The default is 60 seconds |
-| `max_fuel` | 10 billion | Fuel has no default. A time limit alone stops a loop at a different point on a busy machine. A fuel limit stops it at the same point every time. A request from the snapshot uses a few million, and a fresh pandas import about 5 billion |
+| `max_fuel` | 10 billion | Fuel has no default. A time limit alone stops a loop at a different point on a busy machine. A fuel limit stops it at the same point every time. A request from the snapshot uses a few million, and a fresh pandas import about 3 billion |
 | `max_memory_bytes` | 256 MiB | At 1 GiB or less, a run fits a pooled slot. This limit is also the number you plan memory with, as [Planning Memory](production.md#planning-memory) shows. The default is 1 GiB |
 | `max_output_bytes` | 64 KiB | Output goes back to a model and into your logs. The default is 16 MiB |
 | `max_tool_requests` | What one answer needs | Each tool call does work in your application. The default is 1,000 |
@@ -23,7 +23,7 @@ Keep the limits in one dictionary and pass it to every call. [Run in Production]
 
 ## Measure a Workload
 
-Fuel has no default, and the numbers show why. No one limit fits every program. Measured the same way as below, `print(6 * 7)` in Python uses about 36 million instructions. A small pandas job uses about 4,800 million, most of it to import pandas. A jq run can use under 5 million. A fuel limit that suits one of these is far too low or far too high for another. The time limit is the limit every run gets, and fuel is the one you set once you know your work.
+Fuel has no default, and the numbers show why. No one limit fits every program. Measured the same way as below, `print(6 * 7)` in Python uses under 1 million instructions. A small pandas job uses about 3,000 million, most of it to import pandas. A jq run can use under 3 million. A fuel limit that suits one of these is far too low or far too high for another. The time limit is the limit every run gets, and fuel is the one you set once you know your work.
 
 To set fuel, measure it. Run a task like the ones your application will see, with no fuel limit, and read `fuel_used`. Fuel counts instructions, not time. The same work uses nearly the same fuel on any machine. Python varies only slightly from one run to the next, when a package it loads draws random bytes. A `determinism` seed removes even that.
 
@@ -47,8 +47,8 @@ print(done.stopped, done.stdout.decode(), end="")
 ```
 
 ```text
-measured 4,763.5 million instructions
-limit    9,527.0 million instructions
+measured 2,988.5 million instructions
+limit    5,977.0 million instructions
 None {'east': 165, 'west': 80}
 ```
 

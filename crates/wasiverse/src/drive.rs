@@ -16,6 +16,7 @@ use crate::options::{
     CancelHandle, OnHostCall, OnOutput, OutputChunk, OutputStream, invalid, invalid_state,
 };
 use crate::private_root::Scratch;
+use crate::read_ahead::ReadAhead;
 use crate::results::{Kept, ResultHost, Routed};
 use crate::tools::{
     Bound, Gate, Ran, RunningCalls, Step as ToolStep, ToolCall, ToolHost, ToolRecord, Value,
@@ -304,6 +305,7 @@ pub(crate) struct HostSide {
     shutting_down: bool,
     /// Whether the file event the caller holds was answered, shared with its guard.
     held: Option<Arc<AtomicBool>>,
+    ahead: ReadAhead,
 }
 
 /// What a [`HostSide`] starts from.
@@ -358,6 +360,7 @@ impl HostSide {
             call_started: None,
             shutting_down: setup.shutting_down,
             held: None,
+            ahead: ReadAhead::default(),
         }
     }
 
@@ -710,7 +713,7 @@ impl HostSide {
                 }),
                 None,
             ),
-            HostRequest::Fs(request) => match self.providers.path_of(mount_of(&request)) {
+            HostRequest::Fs(mut request) => match self.providers.path_of(mount_of(&request)) {
                 Some(mount) if self.providers.called_no_more(mount) => (
                     Some(HostReply::Fs {
                         seq,
@@ -719,6 +722,15 @@ impl HostSide {
                     None,
                 ),
                 Some(mount) => {
+                    if !self.providers.copies_open_files(mount_of(&request)) {
+                        self.ahead.ask_nothing();
+                    } else if let Some(kept) = self.ahead.answer(&request) {
+                        let result = Ok(kept);
+                        self.reply = Some(HostReply::Fs { seq, result });
+                        return None;
+                    } else {
+                        self.ahead.ask(&mut request);
+                    }
                     self.waiting = Some((seq, Waiting::File));
                     let answered = Arc::new(AtomicBool::new(false));
                     self.held = Some(answered.clone());
@@ -818,6 +830,7 @@ impl HostSide {
                 if let Some(held) = self.held.take() {
                     held.store(true, Ordering::Release);
                 }
+                let result = self.ahead.answered(result);
                 HostReply::Fs { seq, result }
             }
             (Some((seq, Waiting::File)), Answer::Timeout, _) => {

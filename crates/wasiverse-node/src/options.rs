@@ -51,6 +51,10 @@ impl HandleFileProvider for ServedByJavaScript {
             None => Err(FsError::errno(Errno::NoSys)),
         }
     }
+
+    fn copies_open_files(&self) -> bool {
+        self.by_path
+    }
 }
 
 /// The bytes sent beside the options: stdin and the memory files, each named in the options by its

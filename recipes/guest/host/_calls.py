@@ -326,5 +326,5 @@ def _function(descriptor):
     call.__module__ = "host.tools"
     call.__doc__ = _docstring(descriptor)
     call.__signature__ = signature
-    call.descriptor = _json.loads(_json.dumps(descriptor))
+    call.descriptor = descriptor
     return call

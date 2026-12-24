@@ -7,7 +7,11 @@ memory map, a second thread) fails by name instead of giving a wrong answer.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+
+import pytest
+import wasiverse
 
 from tests._fixtures import DOCS_DIR, _wasiverse_test_env, artifacts_ready
 from tests._python_program_cases import describe, printed, python, python_json
@@ -565,6 +569,31 @@ RANK_DEFICIENT_NATIVE = (
     "FEFFEFFFFFFFFFFFFFFFEFFFFEFFFFEFFFEFEFFEFFFFEEFEEFFEEEFFFEEEEEEFFEEFEFFEFFE"
     "FEFEFEFEEEEEFFEFEFEFFEFFFFEEEEEEFEFEFFEFFFFFEEFFFEFFFFFEEFEFEEEFEFFEEEEFEFF"
 )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux says how much memory is in use")
+def test_a_small_matrix_product_takes_little_memory(artifacts_ready: Path) -> None:
+    """OpenBLAS has a work buffer of 16 MiB, of which a small product fills a little. A server
+    that runs many at once holds what each fills, and not the whole buffer for each."""
+
+    def in_use() -> int:
+        status = Path("/proc/self/status").read_text()
+        return int(status.split("RssAnon:")[1].split()[0]) * 1024
+
+    def taken_by(work: str) -> int:
+        """The memory the run has taken once `work` is done and the run waits on the host."""
+        code = f"import _host, numpy as np\na = np.ones((64, 64))\n{work}\n_host.call(b'')"
+        during: list[int] = []
+        before = in_use()
+        done = wasiverse.run(
+            "python", ["-c", code], on_host_call=lambda _: during.append(in_use()) or b""
+        )
+        assert (done.exit_code, done.stderr) == (0, b"")
+        return during[0] - before
+
+    # The first run also takes what the process keeps.
+    taken_by("a @ a")
+    assert taken_by("a @ a") - taken_by("a + a") < 4 << 20
 
 
 def test_a_rank_deficient_matrix_is_never_inverted_where_native_refuses(

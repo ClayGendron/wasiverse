@@ -242,6 +242,46 @@ asyncio.run(main())
 """
 
 
+def test_a_runs_end_leaves_pythons_other_threads_free(artifacts_ready: Path) -> None:
+    """The run's private folder is removed as the run ends, here with 6,000 files in it. Another
+    thread goes on all along: it never waits for half of the time the end takes."""
+    script = """
+import _host
+for i in range(6000):
+    open(f"/tmp/{i}", "w").close()
+_host.call(b"done")
+"""
+    ended, waits = threading.Event(), []
+
+    def beat() -> None:
+        last = time.perf_counter()
+        while not ended.is_set():
+            time.sleep(0.001)
+            now = time.perf_counter()
+            waits.append((now - last, now))
+            last = now
+
+    begun = 0.0
+
+    def last_call(_: bytes) -> bytes:
+        nonlocal begun
+        begun = time.perf_counter()
+        return b""
+
+    other = threading.Thread(target=beat)
+    other.start()
+    try:
+        done = wasiverse.run(
+            "python", ["-c", script], root=True, max_file_calls=100_000, on_host_call=last_call
+        )
+        took = time.perf_counter() - begun
+    finally:
+        ended.set()
+        other.join()
+    assert (done.exit_code, done.stderr) == (0, b"")
+    assert max(wait for wait, at in waits if at > begun) < took / 2
+
+
 @pytest.mark.parametrize("work", ["busy", "sleeping"])
 def test_cancelling_an_async_call_stops_its_program(
     artifacts_ready: Path, tmp_path: Path, work: str

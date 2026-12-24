@@ -104,7 +104,7 @@ fn a_run_lets_go_of_its_image_once_it_has_started() {
     .unwrap();
     let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
     let pre = sandbox.prepare_module(&module, true).unwrap();
-    let image = Arc::new(SnapshotMemory::new(vec![7; 65536]));
+    let image = Arc::new(SnapshotMemory::of(vec![7; 65536]));
     let config = RunConfig {
         entrypoint: Entrypoint::ReactorRun,
         host_door_enabled: true,
@@ -376,8 +376,8 @@ fn a_snapshots_begin_puts_the_machine_in_snapshotting_and_reads_answer_from_it()
         m.start_turn_step(turn("i")),
         Err(CoreError::SessionEnded { .. })
     ));
-    let ran = work.run();
-    let (made, shutdown) = m.end_checkpoint(ran, SnapshotProvenance::default());
+    let ran = work.run(SnapshotProvenance::default());
+    let (made, shutdown) = m.end_checkpoint(ran);
     assert!(made.is_ok(), "{:?}", made.err());
     assert!(shutdown.is_none());
     assert_eq!(m.phase(), SessionPhase::Open);
@@ -395,7 +395,7 @@ fn a_close_recorded_during_a_snapshot_is_done_at_its_end_with_its_shutdown() {
         SessionPhase::Snapshotting,
         "the close only records"
     );
-    let (made, shutdown) = m.end_checkpoint(work.run(), SnapshotProvenance::default());
+    let (made, shutdown) = m.end_checkpoint(work.run(SnapshotProvenance::default()));
     assert!(made.is_ok());
     let shutdown = shutdown.expect("the snapshot's end hands over the close's shutdown");
     assert_eq!(m.phase(), SessionPhase::Stopping);

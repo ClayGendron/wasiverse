@@ -8,7 +8,7 @@ The `wasiverse` crate runs the catalog's programs from Rust. The catalog is the 
 cargo add wasiverse
 ```
 
-The crate builds with Rust 1.98 or later, on any platform that Rust and Wasmtime support. Its default features also build the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, `cranelift` compiles them, and `cache` keeps the compiled programs on disk for the next process.
+The crate builds with Rust 1.98 or later, on any platform that Rust and Wasmtime support. Its default features also build the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, `cranelift` compiles them, and `cache` keeps the compiled programs on disk for the next process. `pooling` builds the pool that `WasiverseOptions::pooling` turns on. Without that feature the option does nothing.
 
 A program may make Wasmtime engines of its own beside wasiverse's, before or after its first call, when they use the same Wasmtime as wasiverse. On macOS, set `Config::macos_use_mach_ports(false)` on each, as wasiverse does. Wasmtime panics when two engines in one process catch faults in different ways.
 
@@ -19,7 +19,7 @@ default-features = false
 features = ["cache", "cranelift", "download"]
 ```
 
-The crate is blocking and needs no async runtime. In async code, run a call on your runtime's blocking pool, such as `tokio::task::spawn_blocking`.
+The crate is blocking and needs no async runtime. In async code, run a call on a thread that may block, such as one of `tokio::task::spawn_blocking`. A server that runs many small programs does better with a few threads of its own that take the requests in turn, as [Many Calls at Once](#many-calls-at-once) shows. A blocking pool starts many more threads than there are processors, and they slow each other.
 
 ## Download, Then Run
 
@@ -551,6 +551,8 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `stats()` | Returns the process's counters |
 
 `run_wasm` and `start_wasm` compile the file before the program starts. The file is trusted to compile, as [Limits](sandbox.md#limits) explains. The two `max_wasm_` fields of `RunOptions` refuse a file before it is compiled, with `Error::Invalid`.
+
+A file of your own is compiled once and kept in the process's memory, and nothing of it is written to the cache folder. Callers who want the same file at once wait for one compile. Each run hashes the file to find its compiled form, so a large file costs a little at every run. The process keeps the files used last, up to 128 MiB of them, and on Linux no more than half as many as it may have files open.
 
 ### Fields of `RunOptions`
 

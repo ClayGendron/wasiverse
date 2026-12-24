@@ -314,14 +314,15 @@ START_PROBE = (
 )
 # The standard-library modules the program imports before a run, so a run does not pay for them.
 PREIMPORT = tuple(
-    """encodings io os sys json csv re _colorize argparse ast asyncio base64 bisect calendar cmath
-    concurrent.futures configparser contextlib copy dataclasses datetime decimal difflib
-    email.message email.policy enum fractions functools glob gzip hashlib heapq hmac html.parser
-    http.client importlib.metadata importlib.resources inspect itertools linecache logging math
-    numbers operator pathlib pickle pkgutil platform pprint queue random runpy secrets shutil signal
-    sqlite3 statistics string struct tarfile tempfile textwrap threading time tokenize tomllib
-    traceback types typing unicodedata urllib.request uuid warnings weakref xml.etree.ElementTree
-    zipfile zlib zoneinfo host._calls host.display""".split()
+    """encodings io os sys json csv re _colorize _strptime _zip_resources argparse ast asyncio
+    base64 bisect calendar cmath concurrent.futures configparser contextlib copy dataclasses
+    datetime decimal difflib email.message email.policy enum fractions functools glob gzip
+    hashlib heapq hmac html.parser http.client importlib.metadata importlib.resources
+    importlib.resources._adapters inspect itertools linecache logging math numbers operator
+    pathlib pickle pkgutil platform pprint queue random runpy secrets shutil signal sqlite3
+    statistics string struct tarfile tempfile textwrap threading time tokenize tomllib
+    traceback types typing unicodedata urllib.request uuid warnings weakref
+    xml.etree.ElementTree zipfile zlib zoneinfo host._calls host.display""".split()
 )
 
 

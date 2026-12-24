@@ -511,3 +511,68 @@ def test_a_programs_own_zip_is_read_whole_with_or_without_a_folder_table(
     )
     got = python_json(IMPORT_PATH_ZIP, grants=[wasiverse.Grant(str(tmp_path), "/zips")])
     assert got == ["fast", "fast", "tabled", "plain"]
+
+
+BYTECODE_ZIP = """
+import py_compile, zipfile
+with zipfile.ZipFile("/zips/compiled.zip", "w") as z:
+    for i in range(20):
+        open("/m.py", "w").write(f"WHO = {i}\\n")
+        py_compile.compile("/m.py", "/m.pyc", dfile=f"compiled_{i}.py")
+        z.write("/m.pyc", f"compiled_{i}.pyc")
+"""
+
+
+def test_a_module_in_an_archive_is_read_once_as_it_is_imported(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """An import asks an archive's importer for a module's file name and then for its code, and
+    the importer reads the code to tell the name. That code runs, and is not read again: the
+    archive is opened once for its list and once for each module of bytecode."""
+    grants = [wasiverse.Grant(str(tmp_path), "/zips", writable=True)]
+    printed(python(BYTECODE_ZIP, root=True, grants=grants))
+    done = python(
+        "import sys; sys.path.append('/zips/compiled.zip')\n"
+        "print(sum(__import__(f'compiled_{i}').WHO for i in range(20)))",
+        grants=grants,
+    )
+    assert printed(done) == "190\n"
+    assert done.files.calls["open"] <= 22, done.files.calls
+
+
+KEPT_CODE = """
+import importlib, importlib.util, json, py_compile, sys, zipfile
+def archive(**modules):
+    with zipfile.ZipFile("/mine.zip", "w") as z:
+        for name, who in modules.items():
+            open("/m.py", "w").write(f"WHO = {who!r}\\n")
+            py_compile.compile("/m.py", "/m.pyc", dfile=name + ".py")
+            z.write("/m.pyc", name + ".pyc")
+    importlib.invalidate_caches()
+def ran(code):
+    names = {}
+    exec(code, names)
+    return names["WHO"]
+sys.path.append("/mine.zip")
+archive(one="old", two="second", three="third")
+got = []
+importlib.util.find_spec("one")
+import two
+got.append(two.WHO)
+importlib.util.find_spec("one")
+archive(one="new", two="second", three="third")
+import one
+got.append(one.WHO)
+loader = importlib.util.find_spec("three").loader
+again = [loader.get_code("three") for _ in range(2)]
+got += [ran(code) for code in again]
+got += [again[0] is again[1], loader.get_filename("three")]
+print(json.dumps(got))
+"""
+
+
+def test_code_read_for_a_modules_name_is_never_another_modules(artifacts_ready: Path) -> None:
+    """The code that is read for a module's file name is used for that module alone, once, and
+    while the archive still lists it as it did."""
+    got = python_json(KEPT_CODE, root=True)
+    assert got == ["second", "new", "third", "third", False, "/mine.zip/three.pyc"], got

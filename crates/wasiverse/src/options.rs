@@ -140,6 +140,14 @@ impl fmt::Debug for Mount {
 /// ```
 pub trait HandleFileProvider: Send + Sync {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError>;
+
+    /// Whether each open file is a copy of its own, whose bytes and details nothing changes but a
+    /// write through its handle. A read may then ask for more than the program did, and the next
+    /// ones never reach the provider. The libraries that serve a mount by path say so.
+    #[doc(hidden)]
+    fn copies_open_files(&self) -> bool {
+        false
+    }
 }
 
 /// The folder the program sees as `/`: a new private folder, or a folder of the host.

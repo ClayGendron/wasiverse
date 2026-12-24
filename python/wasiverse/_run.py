@@ -91,7 +91,10 @@ def options(
         "env": env,
         "stdin": stdin,
         "grants": [(str(g.host_path), g.sandbox_path, g.writable) for g in layout.grants],
-        "mounts": [(m.sandbox_path, m.writable, _held_files(m)) for m in layout.mounts],
+        "mounts": [
+            (m.sandbox_path, m.writable, _held_files(m), not m._serves_handles)
+            for m in layout.mounts
+        ],
         "root": layout.root if isinstance(layout.root, str) else None,
         "root_private": layout.root is None,
         "cwd": cwd,

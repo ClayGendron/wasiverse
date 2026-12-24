@@ -131,26 +131,29 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// A snapshot just made from a program's memory, counted once in the process's
-    /// `snapshots_made`. Only the code that makes a snapshot calls this: a session's snapshot
-    /// between two turns and a snapshot made by running code once. `origin` tells where the
-    /// memory it is given came from. Its digest of that memory is kept, not taken again, since
-    /// the digest of a large memory is most of the time a snapshot takes.
-    pub fn made(
-        image: Vec<u8>,
+    /// A snapshot just made from a program's memory, which it copies. Only the code that makes a
+    /// snapshot calls this: a session's snapshot between two turns and a snapshot made by running
+    /// code once. That code counts it with [`Snapshot::counted`] once the making is over. `origin`
+    /// tells where the memory it is given came from. Its digest of that memory is kept, not taken
+    /// again, since the digest of a large memory is most of the time a snapshot takes.
+    pub(crate) fn made(
+        image: &[u8],
         origin: impl FnOnce(&[u8]) -> SnapshotOrigin,
     ) -> Result<Self, CoreError> {
-        validate_snapshot_bytes(&image)?;
-        let origin = Arc::new(origin(&image));
-        let snapshot = Self {
-            image: Arc::new(SnapshotMemory::new(image)),
-            origin,
-        };
+        validate_snapshot_bytes(image)?;
+        Ok(Self {
+            origin: Arc::new(origin(image)),
+            image: Arc::new(SnapshotMemory::of(image)),
+        })
+    }
+
+    /// This snapshot, counted in the process's `snapshots_made`.
+    pub(crate) fn counted(self) -> Self {
         process()
             .stats
             .snapshots_made
             .fetch_add(1, Ordering::Relaxed);
-        Ok(snapshot)
+        self
     }
 
     /// Construct a validated snapshot from raw page-aligned linear memory bytes and its origin.
@@ -167,7 +170,7 @@ impl Snapshot {
         origin.memory_sha256 = digest;
         origin.memory_bytes = image.len();
         Ok(Self {
-            image: Arc::new(SnapshotMemory::new(image)),
+            image: Arc::new(SnapshotMemory::of(image)),
             origin: Arc::new(origin),
         })
     }
@@ -369,7 +372,7 @@ impl Snapshot {
             )));
         }
         Ok(Self {
-            image: Arc::new(SnapshotMemory::new(image)),
+            image: Arc::new(SnapshotMemory::of(image)),
             origin: Arc::new(header.origin),
         })
     }

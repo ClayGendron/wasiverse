@@ -98,7 +98,7 @@ A mount is a folder whose files come from your code instead of your disk. You wr
 A provider that serves a mount by path answers the same calls in Python and in Node, in the same order.
 
 - An open reads the file with `read` alone. A folder open, an open that must create a new file, and an open that empties a file ask `stat` of it first.
-- An open that creates a file or empties it writes the empty file at once, with `write` and no bytes. The program finds the file by its path, and sees it emptied, as on a disk.
+- An open that creates a file or empties it writes the empty file at once, with `write` and no bytes. The program finds the file by its path, and sees it emptied, as on a disk. So a new file is two writes, the empty one and the one with its bytes.
 - A call that Linux refuses reaches no method that changes anything, `write`, `mkdir`, `remove`, `rmdir`, or `rename`, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where emptiness counts. A file's folder is asked about only when it is not the mount's root, and only when the file is not there.
   - An open that creates a file asks `stat` of its folder. A missing folder is ENOENT, and a file there is ENOTDIR. An open that empties a folder is EISDIR.
   - A lookup that fails with any errno but ENOENT, such as EACCES, fails the call with that errno, and nothing is written. Linux fails a call on a path it may not look up the same way. So a provider whose `stat` refuses a path refuses a create or an emptying open there too, even where its `write` would take the path.

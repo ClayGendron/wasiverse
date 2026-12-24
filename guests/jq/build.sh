@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducibly build jq.wasm (jaq v3.2.0 + 1 WASI patch) for wasm32-wasip1.
+# Reproducibly build jq.wasm (jaq v3.2.0 + 2 WASI patches) for wasm32-wasip1.
 set -euo pipefail
 
 export SOURCE_DATE_EPOCH=1767225600
@@ -53,16 +53,21 @@ if errs:
       CARGO_TARGET_DIR="$workdir/target" \
       cargo build --target wasm32-wasip1 --release --locked --no-default-features -p jaq --bin jaq
   )
+  # Run the program's own start once, so it holds the definitions every filter begins with already
+  # read. The start asks nothing of the system, not even random bytes: any such call ends the
+  # build here.
+  "$REPO_ROOT/build/tools/wasmtime/wasmtime" wizer -W unknown-imports-trap=y -S cli=n -C cache=n \
+    --init-func wizer.initialize -o "$workdir/jq.wasm" \
+    "$workdir/target/wasm32-wasip1/release/jaq.wasm"
 }
 
 build_one "$OUT_DIR/jq-a"
 build_one "$OUT_DIR/jq-b"
-cmp "$OUT_DIR/jq-a/target/wasm32-wasip1/release/jaq.wasm" \
-    "$OUT_DIR/jq-b/target/wasm32-wasip1/release/jaq.wasm" || {
+cmp "$OUT_DIR/jq-a/jq.wasm" "$OUT_DIR/jq-b/jq.wasm" || {
   echo "REPRODUCIBILITY FAILURE: jq-a != jq-b" >&2
   exit 1
 }
-cp "$OUT_DIR/jq-a/target/wasm32-wasip1/release/jaq.wasm" "$OUT_DIR/jq.wasm"
+cp "$OUT_DIR/jq-a/jq.wasm" "$OUT_DIR/jq.wasm"
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" jq "$OUT_DIR/jq-notices.zip" --rust --cargo-manifest "$OUT_DIR/jq-a/src/Cargo.toml"
 rm -rf "$OUT_DIR/jq-a" "$OUT_DIR/jq-b"
 

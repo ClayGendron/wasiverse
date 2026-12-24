@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 
 import {
   MemorySource, Mount, ERROR_CODES, tool, deterministic, Errno, runWasm, runWasmAsync,
@@ -534,6 +535,37 @@ testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size
   }
   // Eight times the file takes about eight times as long. Its square would take sixty-four.
   assert.ok(big.ms < 24 * small.ms + 2000, `${small.ms} ms for 4 MiB, ${big.ms} ms for 32 MiB`);
+});
+
+// The library holds each open file of a mount served by path whole, and hands the program's half a
+// long piece at a time, so a program that reads in small pieces does not come to JavaScript's
+// thread for each. A mount served by handle is asked for each, since its file may change.
+testCase("a_file_served_by_path_is_asked_for_in_long_pieces", async () => {
+  const { StagedBytes } = createRequire(import.meta.url)("../lib/staged.cjs");
+  const own = StagedBytes.prototype.read;
+  const file = crypto.randomBytes(900_000);
+  const wasm = loadWasm("read_named");
+  const reads = [];
+  StagedBytes.prototype.read = function (start, end) {
+    reads.push([start, end]);
+    return own.call(this, start, end);
+  };
+  try {
+    const byPath = keepingProvider(new Map([["/f", file]]));
+    for (const [run, provider] of [[runWasm, byPath], [runWasmAsync, awaited(byPath)]]) {
+      const res = await run(wasm, ["read_named", "f"], { mounts: [new Mount(provider, "/m")] });
+      assert.ok(res.exitCode === 0 && res.stdout.equals(file), "the bytes are the file's");
+      assert.deepEqual(reads.splice(0), [[0, file.length]]);
+    }
+  } finally {
+    StagedBytes.prototype.read = own;
+  }
+  let asked = 0;
+  const handle = fileHandles((kind) => {
+    if (kind === "ReadAt") return { Bytes: Buffer.from(asked++ < 3 ? `${asked}` : "") };
+  });
+  const res = runWasm(wasm, ["read_named", "f"], { mounts: [new Mount({ handle }, "/m")] });
+  assert.equal(res.stdout.toString(), "123");
 });
 
 // Every Buffer the library hands the caller's code holds those bytes alone: its memory is its own

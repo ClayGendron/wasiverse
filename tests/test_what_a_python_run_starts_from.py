@@ -15,6 +15,12 @@ from tests._python_program_cases import python, python_json
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
+
+def add(a: int, b: int) -> int:
+    """Add two numbers."""
+    return a + b
+
+
 TRACES = """
 import builtins, json, linecache, os, re, sys
 print(json.dumps({
@@ -26,6 +32,8 @@ print(json.dumps({
     "source texts": sorted({code[0] for code in linecache._interactive_cache}),
     "environment": sorted(os.environ),
     "arguments": sys.argv,
+    "tools": ["host.tools" in sys.modules, hasattr(sys.modules["host"], "tools"),
+              sys.modules["host._calls"]._next_id, type(sys.modules["_host"].call).__name__],
 }))
 """
 
@@ -43,7 +51,34 @@ def test_a_run_finds_no_trace_of_the_programs_the_build_ran(artifacts_ready: Pat
         "source texts": ["<string>"],
         "environment": ["HOME", "PYTHONTZPATH", "TMPDIR"],
         "arguments": ["-c"],
+        "tools": [False, False, [0], "builtin_function_or_method"],
     }
+
+
+# The library's archive cannot be read once `zipimport` has lost its reader.
+TOOLS_WITH_NO_ARCHIVE = """
+import zipimport
+
+def refuse(*args):
+    raise RuntimeError("the archive was read")
+
+zipimport._get_data = refuse
+from host import tools
+print(tools.add(a=1, b=2), tools.__file__)
+try:
+    import colorsys
+except RuntimeError as e:
+    print(e)
+"""
+
+
+def test_a_run_reaches_its_callers_tools_with_nothing_read_from_the_library(
+    artifacts_ready: Path,
+) -> None:
+    """Most runs of an application call its tools, so the start holds the module they import."""
+    done = python(TOOLS_WITH_NO_ARCHIVE, tools=[add])
+    file = "/usr/local/lib/python315.zip/host/tools.pyc"
+    assert done.stdout.decode() == f"3 {file}\nthe archive was read\n", done.stderr[-1500:]
 
 
 LET_GO = """

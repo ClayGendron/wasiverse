@@ -389,6 +389,7 @@ wasiverse::Grant
 wasiverse::HandleFileProvider
   pub trait HandleFileProvider: Send + Sync
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError>
+    #[doc(hidden)] fn copies_open_files(&self) -> bool
 wasiverse::KnownNames
   #[derive(Debug, Clone, Copy, PartialEq, Eq)]
   #[non_exhaustive]

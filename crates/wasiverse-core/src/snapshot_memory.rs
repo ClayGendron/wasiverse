@@ -1,8 +1,8 @@
 //! A snapshot's memory (`SnapshotMemory`), and how a start puts it under a new instance.
 
 use crate::first_writes::Writes;
-use crate::platform::{is_out_of_files, lay_file_over, sealed_memory_file};
-use std::fs::File;
+use crate::platform::{SealedMemory, is_out_of_files, lay_file_over};
+use std::borrow::Cow;
 use std::io;
 use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,20 +20,26 @@ pub const SMALLEST_SHARED_SNAPSHOT: usize = 1 << 20;
 
 /// A snapshot's memory, shared by the snapshot and every start from it.
 ///
-/// The first start copies it. From the second on, on Linux, a start maps it: the pages are the
-/// snapshot's own until the program writes one, and only that page is then copied. The mapping
-/// needs the memory in a file, which the second start makes and the later ones share. It is a file
-/// in memory, with no name in any folder, and it is as large as the snapshot, less its zeros. A
-/// snapshot started from once never pays for it.
+/// On Linux it is kept in a file, and a start maps it: the pages are the snapshot's own until the
+/// program writes one, and only that page is then copied. It is a file in memory, with no name in
+/// any folder, and it is as large as the snapshot, less its zeros. A process that forks shares it
+/// with its children.
 ///
-/// A start that copies leaves out what the program's own starting memory holds already. That is
-/// most of a snapshot of a small script.
+/// Elsewhere, and in a pool, a start copies the memory. It leaves out what the program's own
+/// starting memory holds already. That is most of a snapshot of a small script.
 #[derive(Debug)]
 pub struct SnapshotMemory {
-    bytes: Vec<u8>,
+    bytes: Bytes,
     file: Mutex<MemoryFile>,
     differs: Mutex<Option<Differs>>,
     writes: Writes,
+}
+
+/// Where the bytes of a snapshot's memory are.
+#[derive(Debug)]
+enum Bytes {
+    InFile(Arc<CountedFile>),
+    Apart(Vec<u8>),
 }
 
 /// Where a snapshot's memory differs from the one its program starts with.
@@ -49,9 +55,7 @@ const PIECE: usize = 4096;
 /// The file the starts of a snapshot map.
 #[derive(Debug)]
 enum MemoryFile {
-    /// No start has come yet.
-    Unasked,
-    /// A start has come, and it copied. The next one makes the file.
+    /// Too many files were open when it was last to be made. The next start tries again.
     Wanted,
     /// A start is making the file. One that comes meanwhile copies.
     BeingMade,
@@ -64,7 +68,7 @@ enum MemoryFile {
 /// A snapshot's file, counted against [`MOST_SHARED_SNAPSHOTS`] for as long as it is open.
 #[derive(Debug)]
 struct CountedFile {
-    file: File,
+    memory: SealedMemory,
     _place: Place,
 }
 
@@ -104,12 +108,35 @@ pub(crate) fn pools(engine: &Engine) -> bool {
     }
 }
 
+impl MemoryFile {
+    /// The file that holds `bytes`, or why there is none.
+    fn of(bytes: &[u8]) -> Self {
+        // Asking again for a place, or for an open file, costs next to nothing.
+        let Some(place) = Place::take() else {
+            return Self::Wanted;
+        };
+        match SealedMemory::of(bytes) {
+            Ok(memory) => Self::Made(Arc::new(CountedFile {
+                memory,
+                _place: place,
+            })),
+            Err(e) if is_out_of_files(&e) => Self::Wanted,
+            Err(_) => Self::Refused,
+        }
+    }
+}
+
 impl SnapshotMemory {
-    pub fn new(bytes: Vec<u8>) -> Self {
-        let file = if bytes.len() < SMALLEST_SHARED_SNAPSHOT {
-            MemoryFile::Refused
-        } else {
-            MemoryFile::Unasked
+    /// `bytes`, copied into the snapshot's file, or where there is none, kept apart.
+    pub fn of<'a>(bytes: impl Into<Cow<'a, [u8]>>) -> Self {
+        let bytes = bytes.into();
+        let file = match bytes.len() {
+            SMALLEST_SHARED_SNAPSHOT.. => MemoryFile::of(&bytes),
+            _ => MemoryFile::Refused,
+        };
+        let bytes = match &file {
+            MemoryFile::Made(made) => Bytes::InFile(Arc::clone(made)),
+            _ => Bytes::Apart(bytes.into_owned()),
         };
         Self {
             bytes,
@@ -135,33 +162,17 @@ impl SnapshotMemory {
             match &*file {
                 MemoryFile::Made(made) => return Some(Arc::clone(made)),
                 MemoryFile::BeingMade | MemoryFile::Refused => return None,
-                MemoryFile::Unasked => {
-                    *file = MemoryFile::Wanted;
-                    return None;
-                }
                 MemoryFile::Wanted => *file = MemoryFile::BeingMade,
             }
         }
         // The lock is not held while the bytes are written, so a start beside this one goes on.
-        let made = Place::take().map(|place| {
-            sealed_memory_file(&self.bytes).map(|file| {
-                Arc::new(CountedFile {
-                    file,
-                    _place: place,
-                })
-            })
-        });
-        match made {
-            Some(Ok(made)) => {
-                self.set(MemoryFile::Made(Arc::clone(&made)));
-                return Some(made);
-            }
-            // No place, or no open file, is left for now. Asking again costs next to nothing.
-            None => self.set(MemoryFile::Wanted),
-            Some(Err(e)) if is_out_of_files(&e) => self.set(MemoryFile::Wanted),
-            Some(Err(_)) => self.set(MemoryFile::Refused),
-        }
-        None
+        let file = MemoryFile::of(self);
+        let made = match &file {
+            MemoryFile::Made(made) => Some(Arc::clone(made)),
+            _ => None,
+        };
+        self.set(file);
+        made
     }
 
     /// Put this memory at the start of `memory`, which is at least as long. An engine with no pool
@@ -184,7 +195,7 @@ impl SnapshotMemory {
         starts_as: Option<Module>,
     ) -> io::Result<bool> {
         let pooled = pools(store.engine());
-        let into = &mut memory.data_mut(store)[..self.bytes.len()];
+        let into = &mut memory.data_mut(store)[..self.len()];
         if !pooled && let Some(made) = self.file_for_a_start() {
             // SAFETY: `into` is the start of an instance's memory that the engine made on demand.
             // Every engine here is made with `memory_init_cow` on, and with that the engine always
@@ -192,19 +203,19 @@ impl SnapshotMemory {
             // The mapping is of that instance alone, is unmapped whole when the store is dropped,
             // and is readable and writable up to the memory's size. After an error the caller
             // drops the store, and `into` is not touched again here.
-            let laid = unsafe { lay_file_over(into, &made.file) };
+            let laid = unsafe { lay_file_over(into, made.memory.file()) };
             if matches!(laid, Ok(true)) {
                 return Ok(true);
             }
             self.set(MemoryFile::Refused);
             laid?;
             // The pages laid before the refusal, or empty ones, may be there now.
-            into.copy_from_slice(&self.bytes);
+            into.copy_from_slice(self);
             return Ok(false);
         }
         match starts_as {
             Some(module) => self.copy_what_differs(into, own, module),
-            None => into.copy_from_slice(&self.bytes),
+            None => into.copy_from_slice(self),
         }
         Ok(false)
     }
@@ -218,11 +229,11 @@ impl SnapshotMemory {
             .map(|differs| Arc::clone(&differs.at));
         if let Some(at) = at {
             for piece in at.iter() {
-                into[piece.clone()].copy_from_slice(&self.bytes[piece.clone()]);
+                into[piece.clone()].copy_from_slice(&self[piece.clone()]);
             }
             return;
         }
-        let at = copy_and_list_what_differs(&self.bytes, into, own);
+        let at = copy_and_list_what_differs(self, into, own);
         *known() = Some(Differs { from: module, at });
     }
 }
@@ -256,7 +267,10 @@ impl Deref for SnapshotMemory {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        &self.bytes
+        match &self.bytes {
+            Bytes::InFile(made) => &made.memory,
+            Bytes::Apart(bytes) => bytes,
+        }
     }
 }
 

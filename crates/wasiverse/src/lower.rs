@@ -52,6 +52,13 @@ impl ProviderTable {
         self.by_id.get(&id).map(|(path, _)| path.as_str())
     }
 
+    /// Whether the open files of the mount `id` are copies that only the program changes.
+    pub(crate) fn copies_open_files(&self, id: u32) -> bool {
+        self.by_id
+            .get(&id)
+            .is_some_and(|(_, provider)| provider.copies_open_files())
+    }
+
     fn provider_at(&self, path: &str) -> Option<&Arc<dyn HandleFileProvider>> {
         self.by_id
             .values()

@@ -130,8 +130,8 @@ for name, done in [("from the snapshot", warm), ("from nothing", cold)]:
 ```
 
 ```text
-from the snapshot     7.8 million instructions north
-from nothing      4,767.2 million instructions north
+from the snapshot     7.6 million instructions north
+from nothing      2,991.9 million instructions north
 ```
 
 Both runs print the same answer. The one from the snapshot skipped the setup, and did a small fraction of the work. Fuel is the count of instructions a program ran. It does not depend on how fast the machine is. That makes it a fair way to compare the two.
@@ -152,12 +152,14 @@ After its first call that runs a program, a process has threads of wasiverse's o
 
 ## Keep Starts Short
 
-A small program can finish in less time than it takes to start. Four habits keep the start short. The times here were measured in Python on an M1 Pro Mac.
+A small program can finish in less time than it takes to start. These habits keep the start short. The times here were measured in Python on a Linux server with four processors.
 
-- **Keep one process.** The first run of a program in a process loads it and reads its files whole to check them. For Python that took 0.7 seconds. On Linux, macOS, and any other Unix, a later run only checks that the files have not changed. A run of `print(1)` then took about 10 milliseconds in Python, 6 in JavaScript, and 1 in Perl. On Windows, every run reads the files whole.
-- **Run each program once before the first request.** The first request then does not pay for that. `wasiverse.run("python", ["-c", "pass"])` is enough for plain runs. A session, and a run from a snapshot, load another file of Python's, so where your requests use one of those, do that once instead.
-- **Put the imports your requests use in a snapshot.** A run that imports pandas took 1.3 seconds from nothing and 10 milliseconds from a snapshot. On Linux, the runs from one snapshot share its memory, and each copies only the parts it writes. On macOS and Windows, and with `pooling=True`, each run copies all of it, so leave out the packages no request needs.
-- **Open a session ahead.** A turn in an open session took less than a millisecond. Where requests must share nothing, give each a session of its own, close it after, and open the next one before it is needed.
+- **Keep one process.** The first run of a program in a process loads it and reads its files whole to check them. For Python that took about 150 milliseconds. On Linux, macOS, and any other Unix, a later run only checks that the files have not changed. A run of `print(1)` then took 0.8 milliseconds in Python, 0.3 in JavaScript, and 0.5 in Perl. On Windows, every run reads the files whole.
+- **Warm each process with requests like your own.** The first user's request then does not pay for the load. On Linux, the first runs of a program also show wasiverse which parts of the memory your requests write, and later starts have those parts ready. Ten of your own requests, one after another, are enough. Warm what you use, since a run, a session, and a run from a snapshot each start in a way of their own.
+- **Put the imports your requests use in a snapshot.** A run that imports pandas and answers one question took 440 milliseconds from nothing and 4 from a snapshot. On Linux, the runs from one snapshot share its memory, and each copies only the parts it writes. On macOS and Windows each run copies all of it, so leave out the packages no request needs.
+- **Do the first of everything before the snapshot.** Many packages do work at their first use and not at their import. Draw one small figure, read one small file, or answer one sample request in the code the snapshot runs, and no request pays for that again.
+- **Open a session ahead.** A small turn in an open session took 0.1 milliseconds. Where requests must share nothing, give each a session of its own, close it after, and open the next one before it is needed.
+- **Use a pool for many small runs.** `pooling=True` keeps 16 blocks of memory ready, and a run from nothing starts faster in one, most of all with several threads at work. A run or a session from a snapshot starts faster without a pool. A process can hold a `Wasiverse` of each kind.
 
 ## Limits for Untrusted Code
 
@@ -220,7 +222,7 @@ print(log_line(runaway))
 ```
 
 ```text
-exit 0      fuel=7.7 million instructions out=6B err=0B cut=- tools=0/0
+exit 0      fuel=7.6 million instructions out=6B err=0B cut=- tools=0/0
 out of fuel fuel=10,000.0 million instructions out=0B err=0B cut=- tools=0/0
 ```
 
@@ -228,9 +230,15 @@ out of fuel fuel=10,000.0 million instructions out=0B err=0B cut=- tools=0/0
 
 One process can run many programs at the same time, on threads. How many depends on the kind of call.
 
-- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`. On Linux, a run from a snapshot starts faster without a pool.
+- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`.
 - **A session.** A session makes its memory when it opens, and there is no fixed number of sessions. With `pooling=True`, a session takes one of the 16 slots for as long as it is open, and an opening past them raises `PoolExhausted`. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
 - **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. A program that sleeps holds none while it does. Pass `executor=` with a pool of your own to change the number.
+
+A program computes on one processor at a time. More runs at once than processors do not finish more work in a second. They make each run slower, and hold more memory. Start with a limit of twice the processors, and measure. With four processors, small Python runs reached 2,500 a second from four threads, and 4,400 with `pooling=True`.
+
+In an `asyncio` server, `open_session`, a session's `close` and `snapshot`, and `make_snapshot` hold the event loop while they work. Call them with `asyncio.to_thread`. In Node, `openSession`, `close`, `session.snapshot()`, and `makeSnapshot` hold JavaScript's thread in the same way. Opening and closing take about a millisecond. Making a snapshot takes as long as its code does, so do it at deploy.
+
+Give a program its files in a granted folder or a `MemorySource` where you can. wasiverse serves those itself. A mount your own code serves calls that code each time the program opens, looks up, or lists a file. In Python each such call needs the interpreter's lock, and in Node JavaScript's thread, so runs side by side wait for each other there. The reads of a file on a mount served by path are not such calls, since the open takes the whole file. One long file costs little, and hundreds of short ones cost more.
 
 Put a limit of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the limit at 16 or fewer.
 
@@ -268,9 +276,11 @@ asyncio.run(main())
 
 The memory limit is a limit, not a cost. A program's memory grows only as it asks for more. Plan for the worst case anyway, because a model's code can ask for all of it. Eight runs at once with the default limit of 1 GiB can hold 8 GiB. With a limit of 256 MiB, they hold at most 2 GiB. Add each open session's memory, and the process's own, which holds each program's machine code once.
 
-A `Snapshot` holds its memory in your process until you let go of it, about 45 MiB for one of plain Python. On Linux, without `pooling=True`, the second start from a snapshot of 1 MiB or more makes one more copy, less its zeros, which the later starts share. That copy is one open file of your process, and goes with the `Snapshot`. At most 64 snapshots share their memory at once. A start from any other copies it, as every start on macOS and Windows does. So does every start where a process may not write a file as long as the snapshot, or where Linux is set to refuse more memory than it has (`vm.overcommit_memory` is 2).
+A `Snapshot` holds its memory in your process until you let go of it, about 45 MiB for one of plain Python. On Linux, a snapshot of 1 MiB or more is held as one open file, which is in memory and on no disk, and every start from it shares that one copy. A process holds at most 64 snapshots so at once. A start from any other copies its memory, as every start does on macOS, on Windows, and with `pooling=True`. So does every start where a process may not write a file as long as the snapshot, or where Linux is set to refuse more memory than it has (`vm.overcommit_memory` is 2).
 
-Measure what a request really uses before you set the limit. Each result carries `peak_memory_bytes`, or `peakMemoryBytes` in Node, the most memory the program held. The command's `--json` prints it too.
+A session holds open files of your process too, one for each session, one for each folder it is granted, and two for a private root. The system's limit on open files, `ulimit -n`, is often 1,024, so raise it where a process keeps hundreds of sessions. A call that finds none free raises an `OSError`.
+
+Measure what a request really uses before you set the limit. Each result carries `peak_memory_bytes`, or `peakMemoryBytes` in Node, the most memory the program held. The command's `--json` prints it too. On Linux, it counts the memory a program shares with the others from its snapshot, and so does the process's resident memory for each of them. The proportional size, `Pss` in `/proc/self/smaps_rollup`, counts shared memory once.
 
 ```sh
 # the most memory a pandas request holds

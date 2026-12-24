@@ -412,3 +412,36 @@ def test_matplotlib_draws_in_a_run_with_no_folder_to_write(
     written = wasiverse.Grant(str(settings), "/mpl", writable=True)
     assert drawn(grants=[written], env={"MPLCONFIGDIR": "/mpl"}) == ["14.0", "True"]
     assert any(p.name.startswith("fontlist-") for p in settings.iterdir())
+
+
+FONT_READS = """
+import io
+read, was = {}, io.open
+
+class Counted:
+    def __init__(self, *args):
+        self.file = was(*args)
+        self.name = self.file.name
+    def read(self, size):
+        data = self.file.read(size)
+        reads = read.setdefault(self.name.rsplit("/", 1)[1], [])
+        reads.append(len(data) == self.file.seek(0, 2) or size)
+        return data
+    def seek(self, at):
+        self.file.seek(at)
+    def close(self):
+        self.file.close()
+
+import matplotlib.pyplot as plt
+io.open = Counted
+fig, ax = plt.subplots()
+ax.set_title("A title")
+fig.savefig(io.BytesIO(), format="png")
+print(read["DejaVuSans.ttf"], read["LastResortHE-Regular.ttf"])
+"""
+
+
+def test_matplotlib_reads_a_font_file_once(artifacts_ready: Path) -> None:
+    """A font of the usual size is read whole, once, and not in the thousands of small pieces a
+    drawing asks for."""
+    assert printed(python(FONT_READS, env=MPL_ENV)) == "[True] [True]\n"

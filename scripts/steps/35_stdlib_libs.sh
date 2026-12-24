@@ -63,14 +63,16 @@ cd "$HERE"
 # directory beside the database; the first three are named again so the command says what the
 # build is. The ENABLE_ options are the native host Python's SQLite feature set
 # (python-build-standalone 3.15.2's `PRAGMA compile_options`, 3.15.0's the same), so results
-# compare with native.
+# compare with native. TEMP_STORE=2 keeps temporary tables and a large sort's pages in memory,
+# since a program may be given no folder to write in.
 tar -xzf "$SQLITE_TGZ" -C "$B"
 patch_tree "$B/sqlite-autoconf-3540100"
 mkdir -p "$B/sqlite-build"
 SQLITE_OPTS="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_MAX_MMAP_SIZE=0
   -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS4
   -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_GEOPOLY
-  -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_PERCENTILE"
+  -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_PERCENTILE
+  -DSQLITE_TEMP_STORE=2"
 clean $CC -O2 $SQLITE_OPTS -c "$B/sqlite-autoconf-3540100/sqlite3.c" -o "$B/sqlite-build/sqlite3.o"
 clean "$AR" rcD "$LIBDIR/lib/libsqlite3.a" "$B/sqlite-build/sqlite3.o"
 cp "$B/sqlite-autoconf-3540100/sqlite3.h" "$B/sqlite-autoconf-3540100/sqlite3ext.h" "$LIBDIR/include/"

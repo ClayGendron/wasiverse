@@ -1,0 +1,42 @@
+--- a/jaq/src/filter.rs
++++ b/jaq/src/filter.rs
+@@ -19,7 +19,7 @@
+ 
+     let vars: Vec<_> = vars.iter().map(|v| format!("${v}")).collect();
+     let arena = Arena::default();
+-    let loader = Loader::new(jaq_all::defs()).with_std_read(paths);
++    let loader = Loader::new(ready::defs()).with_std_read(paths);
+     //let loader = Loader::new([]).with_std_read(paths);
+     let path = path.into();
+     let modules = loader
+@@ -59,3 +59,30 @@
+     })?;
+     Ok(last)
+ }
++
++/// The definitions every filter starts with, read once by the build.
++mod ready {
++    use jaq_all::jaq_core::load::parse::Def;
++    use std::sync::Mutex;
++
++    static READY: Mutex<Vec<Def>> = Mutex::new(Vec::new());
++
++    /// Called once by the build, which keeps the memory it leaves as the program. The program
++    /// does not export it. It runs before the C constructors, which `_start` runs, and it
++    /// allocates and does nothing else.
++    #[cfg(target_os = "wasi")]
++    #[export_name = "wizer.initialize"]
++    extern "C" fn prepare() {
++        *READY.lock().unwrap() = jaq_all::defs().collect();
++    }
++
++    /// The definitions, taken from those the build read when no filter took them yet.
++    pub fn defs() -> Vec<Def> {
++        let ready = core::mem::take(&mut *READY.lock().unwrap());
++        if ready.is_empty() {
++            jaq_all::defs().collect()
++        } else {
++            ready
++        }
++    }
++}

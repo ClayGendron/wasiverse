@@ -300,9 +300,82 @@ pub(super) fn used_again_stacks(kept: usize) -> Option<std::sync::Arc<dyn wasmti
     })
 }
 
+/// Bytes in a file in memory that nothing can change: it is sealed against a write and against
+/// another size, by this process too. It has no name in any folder, a program this process starts
+/// does not get it, and it goes once it is closed and nothing maps it. They are read where the
+/// file has them, so this process holds them once.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(crate) struct SealedMemory {
+    file: File,
+    at: std::ptr::NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: `at` names a mapping of this value's own, and no thread writes to it.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-pub(super) fn sealed_memory_file(bytes: &[u8]) -> io::Result<File> {
+unsafe impl Send for SealedMemory {}
+// SAFETY: as above.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+unsafe impl Sync for SealedMemory {}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+impl SealedMemory {
+    /// A copy of `bytes`, which are not empty.
+    pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
+        let (file, len) = (sealed_memory_file(bytes)?, bytes.len());
+        // SAFETY: a new mapping, at an address the system chooses, which can only be read.
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if at == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let at = std::ptr::NonNull::new(at.cast()).ok_or(io::ErrorKind::OutOfMemory)?;
+        Ok(Self { file, at, len })
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+impl std::ops::Deref for SealedMemory {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: the mapping is `len` bytes that can be read, for as long as this value is there.
+        // The file is sealed at that length, so none is past its end and none ever changes.
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+impl Drop for SealedMemory {
+    fn drop(&mut self) {
+        // SAFETY: the mapping is this value's own, and nothing uses it any more.
+        unsafe {
+            libc::munmap(self.at.as_ptr().cast(), self.len);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn sealed_memory_file(bytes: &[u8]) -> io::Result<File> {
     use std::os::unix::fs::FileExt;
     if !may_make_a_file_of(bytes.len() as u64) || memory_is_strictly_counted() {
         return Err(io::ErrorKind::Unsupported.into());
@@ -2113,11 +2186,11 @@ mod cache_way_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod memory_file_tests {
-    use super::{lay_file_over, sealed_memory_file};
+    use super::{SealedMemory, lay_file_over, sealed_memory_file};
     use std::fs::{File, OpenOptions};
     use std::io::Write;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::{FileExt, MetadataExt};
 
     /// Whole pages on any system the tests run on.
     const LEN: usize = 4 * 65536;
@@ -2167,6 +2240,23 @@ mod memory_file_tests {
         assert!(file.write_all(b"x").is_err());
         assert!(file.set_len(0).is_err());
         assert!(file.set_len(2 * LEN as u64).is_err());
+    }
+
+    #[test]
+    fn sealed_memory_reads_as_its_bytes_and_takes_its_mapping_with_it() {
+        let bytes = bytes();
+        let sealed = SealedMemory::of(&bytes).unwrap();
+        assert!(*sealed == *bytes);
+        // The file stays open here, so no other file gets its number.
+        let file = sealed.file().try_clone().unwrap();
+        let number = format!(" {} ", file.metadata().unwrap().ino());
+        let mapped = || {
+            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            maps.lines().filter(|line| line.contains(&number)).count()
+        };
+        assert_eq!(mapped(), 1);
+        drop(sealed);
+        assert_eq!(mapped(), 0);
     }
 
     #[test]

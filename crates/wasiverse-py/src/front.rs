@@ -37,6 +37,19 @@ impl HandleFileProvider for ServedByPython {
     }
 }
 
+/// A mount Python serves by path, whose adapter holds each open file whole.
+struct ServedByPath(Arc<dyn HandleFileProvider>);
+
+impl HandleFileProvider for ServedByPath {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        self.0.serve(request)
+    }
+
+    fn copies_open_files(&self) -> bool {
+        true
+    }
+}
+
 /// The front door's error as the Python exception the library raises for it.
 pub fn error_to_py(err: Error) -> PyErr {
     let message = err.to_string();
@@ -397,9 +410,12 @@ impl NativeRun {
                 true => wasiverse::internal::step_handing_out_sleeps(&mut run),
                 false => run.step(),
             };
-            (run, next)
+            // A run that ended goes here, with Python's lock released, since its private folder
+            // is removed with it.
+            let goes_on = matches!(next, Ok(Next::Event(_)));
+            (goes_on.then_some(run), next)
         });
-        if matches!(next, Ok(Next::Event(_))) {
+        if let Some(run) = run {
             self.put(run);
         }
         next_to_py(py, next.map_err(error_to_py)?)
@@ -517,9 +533,9 @@ impl NativeRun {
         self.cancel.cancel();
     }
 
-    /// Stop the run and let go of all it holds. A forked child's copy is kept, not ended: the
-    /// run and its private folder are the parent's.
-    fn close(&self) {
+    /// Stop the run and let go of all it holds, with Python's lock released. A forked child's copy
+    /// is kept, not ended: the run and its private folder are the parent's.
+    fn close(&self, py: Python<'_>) {
         if self.in_a_child() {
             if let Ok(mut slot) = self.inner.try_lock()
                 && let Some(run) = slot.take()
@@ -529,9 +545,8 @@ impl NativeRun {
             return;
         }
         self.cancel.cancel();
-        if let Ok(mut slot) = self.inner.lock() {
-            *slot = None;
-        }
+        let run = self.inner.lock().ok().and_then(|mut slot| slot.take());
+        py.detach(move || drop(run));
     }
 }
 
@@ -706,9 +721,11 @@ pub(crate) fn shared(
     provider: Arc<dyn HandleFileProvider>,
 ) -> PyResult<Shared> {
     let grants: Vec<(String, String, bool)> = get(d, "grants")?.unwrap_or_default();
-    // Each mount's files when it holds them in memory, or none when Python's code serves it.
+    // Each mount's files when it holds them in memory, or none when Python's code serves it, and
+    // then whether it does by path.
     type HeldFiles = Option<Vec<(String, Vec<u8>)>>;
-    let mounts: Vec<(String, bool, HeldFiles)> = get(d, "mounts")?.unwrap_or_default();
+    let mounts: Vec<(String, bool, HeldFiles, bool)> = get(d, "mounts")?.unwrap_or_default();
+    let by_path: Arc<dyn HandleFileProvider> = Arc::new(ServedByPath(Arc::clone(&provider)));
     let root = match (get::<bool>(d, "root_private")?, get::<String>(d, "root")?) {
         (_, Some(folder)) => Some(Root::Folder(PathBuf::from(folder))),
         (Some(true), None) => Some(Root::Private),
@@ -739,9 +756,10 @@ pub(crate) fn shared(
             .collect(),
         mounts: mounts
             .into_iter()
-            .map(|(sandbox_path, writable, held)| {
+            .map(|(sandbox_path, writable, held, is_by_path)| {
                 let source = match held {
                     Some(files) => MountSource::Memory(files.into_iter().collect()),
+                    None if is_by_path => MountSource::Provider(Arc::clone(&by_path)),
                     None => MountSource::Provider(Arc::clone(&provider)),
                 };
                 let mut mount = Mount::read_only(source, sandbox_path);

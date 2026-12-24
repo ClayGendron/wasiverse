@@ -1,0 +1,84 @@
+diff --git a/lib/matplotlib/tests/test_ft2font.py b/lib/matplotlib/tests/test_ft2font.py
+index 8a588fc..d37be08 100644
+--- a/lib/matplotlib/tests/test_ft2font.py
++++ b/lib/matplotlib/tests/test_ft2font.py
+@@ -156,6 +156,38 @@ def test_ft2font_valid_args():
+     assert font.fname == file_bytes
+ 
+ 
++def test_ft2font_reads_a_file_once(monkeypatch):
++    opened = []
++    real_open = io.open
++
++    class CountingReader:
++        def __init__(self, *args):
++            self._file = real_open(*args)
++            self.name = self._file.name
++            self.reads = 0
++            opened.append(self)
++
++        def read(self, size):
++            self.reads += 1
++            return self._file.read(size)
++
++        def seek(self, offset):
++            self._file.seek(offset)
++
++        def close(self):
++            self._file.close()
++
++    path = fm.findfont('DejaVu Sans')
++    monkeypatch.setattr(io, 'open', CountingReader)
++    font = ft2font.FT2Font(path)
++    font.set_text('The quick brown fox')
++    font.draw_glyphs_to_bitmap()
++    assert font.fname == path
++    file, = opened
++    assert file.reads == 1
++    assert file._file.closed
++
++
+ def test_ft2font_invalid_args(tmp_path):
+     # filename argument.
+     with pytest.raises(TypeError, match='to a font file or a binary-mode file object'):
+diff --git a/src/ft2font_wrapper.cpp b/src/ft2font_wrapper.cpp
+index 86e4261..24fc712 100644
+--- a/src/ft2font_wrapper.cpp
++++ b/src/ft2font_wrapper.cpp
+@@ -321,6 +321,7 @@ class PyFT2Font final : public FT2Font
+     using FT2Font::FT2Font;
+ 
+     py::object py_file;
++    py::object contents;  // The whole file, when FreeType reads it from memory.
+     FT_StreamRec stream;
+     py::list fallbacks;
+ 
+@@ -411,6 +412,7 @@ close_file_callback(FT_Stream stream)
+         eas.discard_as_unraisable(__func__);
+     }
+     self->py_file = py::object();
++    self->contents = py::object();
+     PyErr_Restore(type, value, traceback);
+ }
+ 
+@@ -494,6 +496,20 @@ PyFT2Font_init(py::object filename, std::optional<long> hinting_factor = std::nu
+     {
+         self->py_file = py::module_::import("io").attr("open")(filename, "rb");
+         self->stream.close = &close_file_callback;
++        // FreeType reads a font in thousands of small pieces from all over the file, and through
++        // the callback each one is a Python call and, past the file's buffer, a read of the disk.
++        // A font of the usual size is read once instead.  A larger one, such as a font of Chinese
++        // characters, stays on the disk.
++        const Py_ssize_t most_in_memory = 4 * 1024 * 1024;
++        auto contents = self->py_file.attr("read")(most_in_memory + 1).cast<py::bytes>();
++        auto size = PyBytes_GET_SIZE(contents.ptr());
++        if (0 < size && size <= most_in_memory) {
++            self->py_file.attr("close")();  // It keeps its name.
++            self->stream.base = (unsigned char *)PyBytes_AS_STRING(contents.ptr());
++            self->stream.size = size;
++            self->stream.read = nullptr;
++            self->contents = contents;
++        }
+     } else {
+         try {
+             // This will catch various issues:

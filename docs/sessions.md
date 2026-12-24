@@ -107,9 +107,9 @@ for region in ["east", "west"]:
 ```
 
 ```text
-load 4,493.7 million instructions
-fork     3.9 million instructions 125
-fork     4.0 million instructions 210
+load 2,906.5 million instructions
+fork     3.7 million instructions 125
+fork     3.7 million instructions 210
 ```
 
 A session started from a snapshot is a fork. What one fork changes in its memory, no other fork sees. The second fork prints 210 because it never sees the first fork's change.

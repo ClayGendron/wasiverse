@@ -74,11 +74,12 @@ static const struct _frozen recipe_modules[] = {
  * overrides it. */
 #ifndef PREIMPORT
 #define PREIMPORT \
-    "import encodings, io, os, sys, json, csv, re, _colorize, " \
+    "import encodings, io, os, sys, json, csv, re, _colorize, _strptime, _zip_resources, " \
     "argparse, ast, asyncio, base64, bisect, calendar, cmath, concurrent.futures, configparser, " \
     "contextlib, copy, dataclasses, datetime, decimal, difflib, email.message, email.policy, " \
     "enum, fractions, functools, glob, gzip, hashlib, heapq, hmac, html.parser, http.client, " \
-    "importlib.metadata, importlib.resources, inspect, itertools, linecache, logging, math, " \
+    "importlib.metadata, importlib.resources, importlib.resources._adapters, inspect, " \
+    "itertools, linecache, logging, math, " \
     "numbers, operator, pathlib, pickle, pkgutil, platform, pprint, queue, random, runpy, " \
     "secrets, shutil, signal, sqlite3, statistics, string, struct, tarfile, tempfile, textwrap, " \
     "threading, time, tokenize, tomllib, traceback, types, typing, unicodedata, urllib.request, " \
@@ -488,6 +489,8 @@ wizer_initialize(void)
 {
     init_interpreter(1);
     run_private(PREIMPORT);
+    /* The caller's tools are asked for as `host.tools` is imported, so each run imports it. */
+    run_private("import _zip_directory\n_zip_directory.keep_ready('host', 'tools')\n");
     run_private("import _reactor\n_reactor._rehearse()\n");
     /* Then what the imports left behind is made immortal and frozen out of the collector's way, so
      * a program runs and ends without the collector walking it, and writes to few of its pages.

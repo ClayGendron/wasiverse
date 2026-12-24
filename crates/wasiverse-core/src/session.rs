@@ -503,7 +503,7 @@ impl SessionMachine {
         process().check_not_forked()?;
         self.check_bounds()?;
         let work = self.begin_checkpoint()?;
-        let (made, shutdown) = self.end_checkpoint(work.run(), provenance);
+        let (made, shutdown) = self.end_checkpoint(work.run(provenance));
         if let Some(shutdown) = shutdown {
             let mut noop = noop_reply;
             let done = shutdown.run(&mut noop);
@@ -566,9 +566,8 @@ impl SessionMachine {
     pub fn end_checkpoint(
         &mut self,
         ran: CheckpointRan,
-        provenance: SnapshotProvenance,
     ) -> (Result<Snapshot, CoreError>, Option<ShutdownWork>) {
-        let (live, captured) = match ran.0 {
+        let (live, made) = match ran.0 {
             Ok(pair) => pair,
             Err(e) => {
                 self.mark_ended_and_drop(SessionEnd::SnapshotError, ShutdownOutcome::Skipped);
@@ -578,12 +577,10 @@ impl SessionMachine {
         self.live = Some(live);
         self.phase = SessionPhase::Open;
         self.last_activity = Instant::now();
-        let made = captured
-            .and_then(|image| Snapshot::made(image, |image| provenance.checkpoint_origin(image)));
         let shutdown = self
             .close_requested
             .then(|| self.begin_shutdown(SessionEnd::Closed));
-        (made, shutdown)
+        (made.map(Snapshot::counted), shutdown)
     }
 
     /// Dynamically update the host door's pre-copy request size ceiling without taking any lock.
@@ -1348,13 +1345,13 @@ pub struct CheckpointWork {
 }
 
 /// What a snapshot's work handed back, for [`SessionMachine::end_checkpoint`]: the store and
-/// the memory, or the program's refusal with the store; or the failure that lost the store.
-pub struct CheckpointRan(Result<(LiveInstance, Result<Vec<u8>, CoreError>), CoreError>);
+/// the snapshot, or the program's refusal with the store; or the failure that lost the store.
+pub struct CheckpointRan(Result<(LiveInstance, Result<Snapshot, CoreError>), CoreError>);
 
 impl CheckpointWork {
-    /// Run the program's `checkpoint` with a host that answers nothing, and copy its memory.
-    /// `checkpoint(0)` runs even when the copy fails.
-    pub fn run(self) -> CheckpointRan {
+    /// Run the program's `checkpoint` with a host that answers nothing, and make a snapshot of its
+    /// memory, whose origin `provenance` tells. `checkpoint(0)` runs even when that fails.
+    pub fn run(self, provenance: SnapshotProvenance) -> CheckpointRan {
         let CheckpointWork {
             mut live,
             slot,
@@ -1388,18 +1385,21 @@ impl CheckpointWork {
                     };
                     return Ok((live, Err(refused)));
                 }
-                let captured = live
+                let made = live
                     .instance
                     .get_memory(&mut live.store, "memory")
                     .ok_or_else(|| CoreError::MissingExport("memory".to_string()))
-                    .map(|mem| mem.data(&live.store).to_vec());
+                    .and_then(|mem| {
+                        let origin = |image: &[u8]| provenance.checkpoint_origin(image);
+                        Snapshot::made(mem.data(&live.store), origin)
+                    });
                 checkpoint_fn
                     .call_async(&mut live.store, 0)
                     .await
                     .map_err(|e| {
                         stopped(format!("the program was stopped as it resumed: {e:#}"))
                     })?;
-                Ok((live, captured))
+                Ok((live, made))
             }),
             &mut noop_host,
         ))
@@ -1807,11 +1807,11 @@ where
     store.limiter(|s| &mut s.limiter);
     arm_store_epoch(&mut store, config.default_deadline);
 
-    let prelude_bytes = prelude_code.as_bytes().to_vec();
+    let prelude_code = prelude_code.to_string();
     let max_fuel = config.default_fuel_limit;
     let fuel_slice = config.fuel_slice;
 
-    let (image, used_fuel) = poll_sync_future(
+    poll_sync_future(
         &slot,
         Box::pin(async move {
             let pre_budget = if is_start_free {
@@ -1852,11 +1852,11 @@ where
                 .get_typed_func::<(i32, i32), i32>(&mut store, "prepare")
                 .map_err(|_| CoreError::MissingExport("prepare".to_string()))?;
 
-            let ptr = if prelude_bytes.is_empty() {
+            let ptr = if prelude_code.is_empty() {
                 0i32
             } else {
                 let p = host_alloc
-                    .call_async(&mut store, prelude_bytes.len() as i32)
+                    .call_async(&mut store, prelude_code.len() as i32)
                     .await
                     .map_err(|e| {
                         let mem_hit = store.data().limiter.memory_limit_hit();
@@ -1879,12 +1879,12 @@ where
                         None,
                     ));
                 }
-                write_guest_bytes(&mut store, &instance, p as u32, &prelude_bytes)?;
+                write_guest_bytes(&mut store, &instance, p as u32, prelude_code.as_bytes())?;
                 p
             };
 
             let rc = prepare_fn
-                .call_async(&mut store, (ptr, prelude_bytes.len() as i32))
+                .call_async(&mut store, (ptr, prelude_code.len() as i32))
                 .await
                 .map_err(|e| {
                     let mem_hit = store.data().limiter.memory_limit_hit();
@@ -1947,14 +1947,13 @@ where
             let mem = instance
                 .get_memory(&mut store, "memory")
                 .ok_or_else(|| CoreError::MissingExport("memory".to_string()))?;
-            Ok((mem.data(&store).to_vec(), used))
+            Snapshot::made(mem.data(&store), |image| {
+                provenance.prelude_origin(image, &prelude_code, Some(used))
+            })
         }),
         &mut host_handler,
-    )?;
-
-    Snapshot::made(image, |image| {
-        provenance.prelude_origin(image, prelude_code, Some(used_fuel))
-    })
+    )
+    .map(Snapshot::counted)
 }
 
 /// The last line the program wrote to standard error that says anything.

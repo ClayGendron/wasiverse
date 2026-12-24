@@ -9,7 +9,10 @@ per member. Anything outside the plain case goes to zipimport's own reader, kept
 `stock_read_directory`: Zip64, a cp437 name, any inconsistency, any error. So those zips, and
 every error message, are upstream's. It also gives zipimporter a resource reader on that same dict,
 and importlib.metadata a search of the zip on it (both in `_zip_resources`, loaded on first use),
-so neither a resource read nor a metadata query parses the zip again.
+so neither a resource read nor a metadata query parses the zip again. And an import reads its
+module once: the code `get_filename` reads to tell a module's file is kept for the `get_code` that
+follows, where zipimport reads, inflates and unmarshals it a second time. A module named to
+`keep_ready` as the snapshot is built is read then, and no run reads it.
 
 The plain reactor reads the stdlib zip by folder (`install(by_folder=True)`). Step 70 writes a
 table of the zip's top-level folders into its archive comment: each folder's run of the directory
@@ -419,6 +422,55 @@ stock_init = zipimport.zipimporter.__init__
 stock_get_data = zipimport.zipimporter.get_data
 stock_exec_module = zipimport.zipimporter.exec_module
 
+# A module's code, by its archive and its place there: (its path, the member's name and entry in the
+# archive's dict, the code). `_kept` holds the one `_get_filename` read last, until `_get_code`
+# takes it, so two calls of that give two code objects, as before. `_ready` holds the snapshot's.
+_kept = {}
+_ready = {}
+
+
+def _read(self, fullname):
+    """Read a module's code, for `_kept` or `_ready`. It is None when the module is source."""
+    code, _, path = zipimport._get_module_code(self, fullname, compile_source=False)
+    member = path[len(self.archive) + 1 :]
+    return path, member, self._get_files().get(member), code
+
+
+def _held(self, place, codes):
+    """What `codes` holds for a place, if the archive still lists the member as it did."""
+    held = codes.get(place)
+    return held if held is not None and self._get_files().get(held[1]) == held[2] else None
+
+
+def _get_filename(self, fullname):
+    """zipimporter's `get_filename`. A module whose bytecode does not load comes from another
+    member, so it reads the code to know the file, and an import asks for that code next."""
+    place = self.archive, zipimport._get_module_path(self, fullname)
+    held = _held(self, place, _ready)
+    if held is None:
+        _kept.clear()
+        held = _read(self, fullname)
+        if held[3] is not None:
+            _kept[place] = held
+    return held[0]
+
+
+def _get_code(self, fullname):
+    """zipimporter's `get_code`, from what is held for the module."""
+    place = self.archive, zipimport._get_module_path(self, fullname)
+    held = _held(self, place, _ready) or _held(self, place, _kept)
+    _kept.clear()
+    return held[3] if held is not None else zipimport._get_module_code(self, fullname)[0]
+
+
+def keep_ready(package, name):
+    """Read the code of a package's module for each later import of it."""
+    import sys
+
+    importer = zipimport.zipimporter(sys.modules[package].__path__[0])
+    place = importer.archive, zipimport._get_module_path(importer, name)
+    _ready[place] = _read(importer, name)
+
 
 def _init(self, path):
     """zipimporter's `__init__`: an importer made inside a folder, as every submodule import
@@ -449,8 +501,9 @@ def _exec_module(self, module):
 
 
 def install(by_folder=False, archive=None):
-    """Put the reader in zipimport's place, the resource reader on zipimporter and the
-    metadata search on PathFinder (where zipimport's separator is `/`, as in the guest). With
+    """Put the reader in zipimport's place, the resource reader and the one read of a module's
+    code on zipimporter, and the metadata search on PathFinder (where zipimport's separator is
+    `/`, as in the guest). With
     `by_folder`, the archive (the stdlib zip, `sys._stdlib_dir`, when None) is read by its folder
     table, and zipimporter loads a folder on its first use."""
     global stock_find_distributions, tabled
@@ -458,6 +511,8 @@ def install(by_folder=False, archive=None):
         return
     zipimport._read_directory = read_directory
     zipimport.zipimporter.get_resource_reader = get_resource_reader
+    zipimport.zipimporter.get_filename = _get_filename
+    zipimport.zipimporter.get_code = _get_code
     finder = zipimport._bootstrap_external.PathFinder
     if stock_find_distributions is None:
         stock_find_distributions = finder.find_distributions

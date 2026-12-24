@@ -98,23 +98,35 @@ pub(crate) fn used_again_stacks(kept: usize) -> Option<std::sync::Arc<dyn wasmti
     posix::used_again_stacks(kept)
 }
 
-/// A new file in memory that holds `bytes` and that nothing can change: it is sealed against a
-/// write and against another size, by this process too. It has no name in any folder, a program
-/// this process starts does not get it, and it goes once it is closed and nothing maps it. Only
-/// Linux has such files.
-pub(crate) fn sealed_memory_file(bytes: &[u8]) -> io::Result<File> {
-    #[cfg(target_os = "linux")]
-    {
-        posix::sealed_memory_file(bytes)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = bytes;
+#[cfg(target_os = "linux")]
+pub(crate) use posix::SealedMemory;
+
+/// Bytes in a file in memory that nothing can change, which only Linux has.
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug)]
+pub(crate) enum SealedMemory {}
+
+#[cfg(not(target_os = "linux"))]
+impl SealedMemory {
+    pub(crate) fn of(_: &[u8]) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        match *self {}
     }
 }
 
-/// Lay `file`, from [`sealed_memory_file`] and as long as `pages`, over `pages`, which then read as
+#[cfg(not(target_os = "linux"))]
+impl std::ops::Deref for SealedMemory {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match *self {}
+    }
+}
+
+/// Lay `file`, that of a [`SealedMemory`] as long as `pages`, over `pages`, which then read as
 /// the file does. A write to one copies that page and changes no other mapping of the file. The
 /// answer is false when the system would not map it, and then `pages` read as zeros or as they did.
 ///

@@ -332,8 +332,8 @@ with wasiverse.open_session("python") as session:
 ```
 
 ```text
-4,491.6 million instructions
-    2.3 million instructions
+2,904.0 million instructions
+    4.0 million instructions
     0.6 million instructions 'east'
 ```
 
@@ -369,9 +369,9 @@ for region in ["east", "west"]:
 ```
 
 ```text
-load 4,493.7 million instructions
-fork     3.9 million instructions 125
-fork     4.0 million instructions 210
+load 2,906.5 million instructions
+fork     3.7 million instructions 125
+fork     3.7 million instructions 210
 ```
 
 The load runs once. Each fork starts with pandas imported and the full `sales` table. The second fork prints 210 because it does not see the first fork's change. `snapshot.save(path)` writes a snapshot to disk, and `Snapshot.load(path)` reads it in a later process.

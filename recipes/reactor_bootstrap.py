@@ -745,6 +745,60 @@ print(f"{row['name']}: {len(row['sizes'])}", found.group(0))
 raise ValueError(row["name"])
 """
 
+# And what a program does that calls its caller's tools, with the caller's side of it.
+_TOOL_REHEARSAL = """\
+from host import tools
+for n in range(3):
+    row = tools.find("a", limit=n)
+print(tools.__all__, row)
+"""
+_TOOLS = [
+    {
+        "name": "find",
+        "description": "Find a row.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "limit": {"type": "integer", "default": 10},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {"type": "array", "items": {"type": "object"}},
+    },
+    {"name": "names", "inputSchema": {"type": "object", "properties": {}}},
+]
+
+
+def _answer(frame):
+    import json
+
+    asked = json.loads(frame)
+    answer = {"v": 1, "id": asked["id"], "ok": True}
+    if asked["op"] == "list":
+        answer["tools"] = _TOOLS
+    else:
+        answer["value"] = [{"name": "a", "limit": asked["args"]["limit"]}]
+    return json.dumps(answer).encode()
+
+
+def _rehearse_tools():
+    """The program above, with the host door's one function stood in for, since the build has no
+    host behind it."""
+    import host
+
+    import _host
+
+    door, _host.call = _host.call, _answer
+    try:
+        run(["python", "-c", _TOOL_REHEARSAL], {"PWD": "/", "HOME": "/"})
+    finally:
+        _host.call = door
+        sys.modules.pop("host.tools", None)
+        vars(host).pop("tools", None)
+        host._calls._next_id[0] = 0
+
 
 def _rehearse():
     """Run a few small programs as the build makes the starting image, and leave no trace of them.
@@ -766,10 +820,12 @@ def _rehearse():
             run(["python", "-c", "pass"], {"PWD": "/", "HOME": "/"})
             run(["python", "-c", _REHEARSAL], {"PWD": "/", "HOME": "/"})
             _run_turn("row = [1]\nrow\n", "<turn 1>")
+            _rehearse_tools()
         said = sys.stdout.getvalue(), sys.stderr.getvalue().splitlines()[-1:]
     finally:
         sys.argv, sys.orig_argv, sys.stdout, sys.stderr = kept
-    if said != ("a: 4 a\n[1]\n" * 4, ["ValueError: a"]):
+    lines = "a: 4 a\n[1]\n['find', 'names'] [{'name': 'a', 'limit': 2}]\n"
+    if said != (lines * 4, ["ValueError: a"]):
         raise RuntimeError(f"the rehearsal went wrong: {said}")
     os.environ.clear()
     os.environ.update(environ)

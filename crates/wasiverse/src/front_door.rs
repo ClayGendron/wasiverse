@@ -117,7 +117,8 @@ pub struct WasiverseOptions {
     /// is compiled again. A compiled program is native code, so with this on a copied cache is as
     /// trusted as a program you run: copy only a cache you made, from a place only you can write.
     pub trust_copied_cache: bool,
-    /// Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand.
+    /// Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand. It
+    /// does nothing in a build without the crate's feature `pooling`, which is on by default.
     pub pooling: bool,
     /// Host folders no writable grant may reach, beside the store, the default store, and the
     /// compile caches, which are always kept: a binding's own folder, for one.

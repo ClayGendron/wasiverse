@@ -153,7 +153,7 @@ Each option has one reason.
 - **The grant** gives the program the invoices, read-only, at `/data`.
 - **The tools and the gate** let the program send reminders, and only the ones your gate allows.
 - **The time limit** stops a turn after 30 seconds on the clock.
-- **The fuel** stops a turn after eight billion instructions, a little under twice what loading pandas takes.
+- **The fuel** stops a turn after eight billion instructions, more than twice what loading pandas takes.
 - **The memory limit** holds the interpreter to 512 MiB.
 - **The output limit** keeps at most 20,000 bytes of each stream, about what you would send back to the model in one message.
 

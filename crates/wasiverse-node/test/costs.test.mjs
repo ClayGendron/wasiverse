@@ -70,14 +70,16 @@ testCase("a_mount_s_bytes_cross_to_and_from_the_engine_as_buffers", async () => 
     });
     return new Mount({ handle }, "/m");
   };
+  // The end of a file served by path is known, so the read there is not asked of JavaScript.
+  const [whole, end] = [[0, 256], [0, 0]];
   for (const run of ["runWasm", "runWasmAsync"]) {
-    for (const [how, mount] of [["by path", byPath()], ["by handle", byHandle()]]) {
+    for (const [how, mount, asked] of [["by path", byPath(), [whole]], ["by handle", byHandle(), [whole, end]]]) {
       const row = `${run}, ${how}`;
       reads = [];
       const done = await wv[run](loadWasm("read_named"), ["read", "f"], { mounts: [mount] });
       assert.equal(done.exitCode, 0, `${row}: ${JSON.stringify(done.files)}`);
       assert.deepEqual(done.stdout, all, row);
-      assert.deepEqual(reads.map(([text, bytes]) => [text, bytes?.length]), [[0, 256], [0, 0]], row);
+      assert.deepEqual(reads.map(([text, bytes]) => [text, bytes?.length]), asked, row);
       for (const [, bytes] of reads) assert.ok(Buffer.isBuffer(bytes), row);
     }
     writes = [];

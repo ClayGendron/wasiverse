@@ -861,17 +861,14 @@ impl Session {
             work
         };
         let mut guard = Unwinding::new(self, CoreEnd::SnapshotError);
-        let ran = work.run();
-        guard.disarm();
-        let provenance = SnapshotProvenance {
+        let ran = work.run(SnapshotProvenance {
             made_at: program::utc_now(),
             ..self.provenance.clone()
-        };
+        });
+        guard.disarm();
         let ((made, shutdown), warning) = {
             let mut slot = self.slot();
-            let ended = self
-                .machine
-                .with_warning(|m| m.end_checkpoint(ran, provenance));
+            let ended = self.machine.with_warning(|m| m.end_checkpoint(ran));
             slot.work = match ended.0.1 {
                 Some(_) => Work::Stopping(me),
                 None => Work::Idle,

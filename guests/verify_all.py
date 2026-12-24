@@ -474,6 +474,11 @@ def verify_jq() -> None:
 
     assert_replay(wasm, ["jq", "-c", "map(. * 2)"], stdin=b"[1,2,3]\n", env=NO_COLOR)
 
+    # The definitions every filter begins with are in the program, read. To read them in each run
+    # would take two million instructions more.
+    least = run(wasm, ["jq", "-n", "1"], env=NO_COLOR)
+    assert least.exit_code == 0 and least.fuel_used < 3_500_000, least
+
 
 def _verify_perl_runs(wasm: bytes, work: pathlib.Path, grants: list[wasiverse.Grant]) -> None:
     def perl(*args: str, **kw: Any) -> bytes:
