@@ -192,7 +192,11 @@ def test_calls_left_running_fill_their_places_across_turns_and_free_them_when_th
             fifth = sess.run(code.replace("N", "0"))
             assert fifth.exit_code == 0
             assert b"4 earlier tool calls are still running" in fifth.stdout
-            assert stuck_in[0] == 4
+            # On a busy machine a call can time out before its thread reaches the function.
+            for _ in range(3000):
+                if stuck_in[0] == 4:
+                    break
+                threading.Event().wait(0.01)
             release.set()
             for _ in range(4):
                 assert ended.acquire(timeout=30.0)
@@ -204,6 +208,7 @@ def test_calls_left_running_fill_their_places_across_turns_and_free_them_when_th
             served = sess.run(code.replace("N", "7"))
             assert served.stdout == b"served 7\n", served.stdout
             assert served.tools is not None and served.tools.outcomes[-1].outcome == "ok"
+            assert stuck_in[0] == 4
     finally:
         release.set()
 
