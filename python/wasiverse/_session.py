@@ -631,14 +631,14 @@ class Session:
                 None,
                 True,
             )
-            pool = executor if executor is not None else process().get_executor()
-            hurry_step = functools.partial(hurry, pool, turn[0].step)
-            turn[2].tell_loop = functools.partial(loop.call_soon_threadsafe, hurry_step)
-            if turn[0].ended() is not None:
-                # A close that came before this line told no loop. The step is submitted before
-                # the loop runs this.
-                loop.call_soon(hurry_step)
             try:
+                pool = executor if executor is not None else process().get_executor()
+                hurry_step = functools.partial(hurry, pool, turn[0].step)
+                turn[2].tell_loop = functools.partial(loop.call_soon_threadsafe, hurry_step)
+                if turn[0].ended() is not None:
+                    # A close that came before this line told no loop. The step is submitted
+                    # before the loop runs this.
+                    loop.call_soon(hurry_step)
                 out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
             except BaseException as exc:
                 try:

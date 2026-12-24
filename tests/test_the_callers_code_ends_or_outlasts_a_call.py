@@ -377,7 +377,8 @@ def test_a_file_opened_as_the_caller_leaves_is_closed(
     def call() -> Any:
         if kind == "run":
             return wasiverse.run("python", ["-c", code], mounts=_mount(source))
-        return wasiverse.open_session("python", mounts=_mount(source)).run(code)
+        with wasiverse.open_session("python", mounts=_mount(source)) as session:
+            return session.run(code)
 
     if raised is OfItsOwn:
         with pytest.raises(OfItsOwn):
