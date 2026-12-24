@@ -16,12 +16,14 @@ use crate::tools::ToolHost;
 use crate::tools::{Gate, Tool};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
+use wasiverse_core::error::CoreError;
 use wasiverse_core::grants::GrantJudgeContext;
+use wasiverse_core::platform;
 use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
 use wasiverse_store::ArtifactStore;
 use wasiverse_wasi_p1::{
@@ -180,7 +182,7 @@ impl MountPanic {
                 None => "with no message".to_string(),
             },
         };
-        Error::from_core(wasiverse_core::error::CoreError::MountPanicked {
+        Error::from_core(CoreError::MountPanicked {
             mount: self.mount,
             said,
         })
@@ -213,6 +215,18 @@ pub(crate) fn mounts(
     owned_mounts(mounts.to_vec(), staged_bytes)
 }
 
+/// The error of mount `i`, whose archive `path` could not be read. A process with as many files
+/// open as it may is no fault of the archive's, and passes once some are closed.
+fn unopened_zip(i: usize, path: &Path, e: &FsError) -> Error {
+    let mount = format!("mounts[{i}]: {}", path.display());
+    match e.errno {
+        Errno::Mfile | Errno::Nfile => {
+            Error::from_core(CoreError::Io(platform::out_of_files(mount)))
+        }
+        _ => invalid(format!("{mount}: {}", e.message)),
+    }
+}
+
 /// The engine's mounts, as [`mounts`] gives them, from mounts the caller no longer needs. A
 /// memory mount's files move into the engine, so a run holds no second copy of them.
 pub(crate) fn owned_mounts(
@@ -237,9 +251,8 @@ pub(crate) fn owned_mounts(
                 MountBackend::Inline(mem.into_arc())
             }
             MountSource::Zip(path) => {
-                let zip = ZipFs::from_host_path(&path, zip_budget.clone()).map_err(|e| {
-                    invalid(format!("mounts[{i}]: {}: {}", path.display(), e.message))
-                })?;
+                let zip = ZipFs::from_host_path(&path, zip_budget.clone())
+                    .map_err(|e| unopened_zip(i, &path, &e))?;
                 MountBackend::Inline(zip.into_arc())
             }
             MountSource::Provider(provider) => {

@@ -146,6 +146,24 @@ fn a_turns_time_limit_runs_from_its_first_step() {
     assert_eq!(m.ended(), None);
 }
 
+/// The session's lifetime runs while a turn waits for its first step. Past it, no code runs.
+#[test]
+fn a_turn_first_stepped_past_the_lifetime_runs_nothing() {
+    let sandbox = engine();
+    for code in ["i", "d"] {
+        let mut m = open(&sandbox, None, Some(1));
+        let mut stepper = m.start_turn_step(turn(code)).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let TurnStep::Done(finished) = stepper.step(None).unwrap() else {
+            panic!("the turn {code:?} ran");
+        };
+        let (out, _) = m.return_turn(finished);
+        assert_eq!(out.termination, Termination::Deadline, "{code:?}");
+        assert_eq!(out.fuel_used, Some(0), "{code:?}");
+        assert_eq!(m.ended(), Some(&SessionEnd::Lifetime), "{code:?}");
+    }
+}
+
 // ---- idle time, lifetime, and the timer's queue ----
 
 fn due(m: &SessionMachine) -> Instant {

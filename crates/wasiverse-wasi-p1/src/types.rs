@@ -147,6 +147,18 @@ impl Errno {
     /// The errno that matches an I/O error of the host's.
     pub fn from_io_error(err: &std::io::Error) -> Self {
         use std::io::ErrorKind;
+        // No kind stands for these. The system or the process has as many files open as it may.
+        #[cfg(unix)]
+        match err.raw_os_error() {
+            Some(libc::EMFILE) => return Self::Mfile,
+            Some(libc::ENFILE) => return Self::Nfile,
+            _ => {}
+        }
+        // ERROR_TOO_MANY_OPEN_FILES.
+        #[cfg(windows)]
+        if err.raw_os_error() == Some(4) {
+            return Self::Mfile;
+        }
         match err.kind() {
             ErrorKind::NotFound => Self::NoEnt,
             ErrorKind::PermissionDenied => Self::Acces,
@@ -593,5 +605,22 @@ mod record_tests {
             long.chars().take(200).collect::<String>()
         );
         assert_eq!(record.faults[1].error, "short");
+    }
+}
+
+#[cfg(test)]
+mod errno_tests {
+    use super::*;
+
+    #[test]
+    fn no_open_file_to_spare_has_a_number_of_its_own() {
+        let of = |code| Errno::from_io_error(&std::io::Error::from_raw_os_error(code));
+        #[cfg(unix)]
+        assert_eq!(
+            [of(libc::EMFILE), of(libc::ENFILE)],
+            [Errno::Mfile, Errno::Nfile]
+        );
+        #[cfg(windows)]
+        assert_eq!(of(4), Errno::Mfile);
     }
 }

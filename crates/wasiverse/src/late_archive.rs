@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use wasiverse_store::DownloadedFile;
 use wasiverse_wasi_p1::{
@@ -10,22 +10,38 @@ use wasiverse_wasi_p1::{
     StagedByteBudget, WriteTarget, ZipFs,
 };
 
-type ReadArchive = Box<dyn FnOnce() -> Result<ZipFs, FsError> + Send>;
+type ReadArchive = Box<dyn Fn() -> Result<ZipFs, FsError> + Send>;
 
 /// An archive that is read when the program first asks for a file in it. Reading one takes longer
-/// than most small programs run, and most of them open no file in it. An archive that cannot be
-/// read fails each file call with that failure.
-pub(crate) struct LateArchive(LazyLock<Result<ZipFs, FsError>, ReadArchive>);
+/// than most small programs run, and most of them open no file in it. One that cannot be read
+/// fails that file call, and the next call tries again, since a process with no open file to
+/// spare soon has one.
+pub(crate) struct LateArchive {
+    read: Mutex<ReadArchive>,
+    archive: OnceLock<ZipFs>,
+}
 
 impl LateArchive {
     pub(crate) fn mount(
-        read: impl FnOnce() -> Result<ZipFs, FsError> + Send + 'static,
+        read: impl Fn() -> Result<ZipFs, FsError> + Send + 'static,
     ) -> Arc<dyn HandleFs> {
-        Arc::new(Self(LazyLock::new(Box::new(read))))
+        Arc::new(Self {
+            read: Mutex::new(Box::new(read)),
+            archive: OnceLock::new(),
+        })
     }
 
     fn archive(&self) -> Result<&ZipFs, FsError> {
-        self.0.as_ref().map_err(Clone::clone)
+        if let Some(archive) = self.archive.get() {
+            return Ok(archive);
+        }
+        let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another thread may have read it meanwhile.
+        if let Some(archive) = self.archive.get() {
+            return Ok(archive);
+        }
+        let archive = read()?;
+        Ok(self.archive.get_or_init(|| archive))
     }
 }
 
@@ -198,5 +214,36 @@ impl HandleFs for LateArchive {
 
     fn rename(&self, old_path: &str, new_path: &str) -> Result<(), FsError> {
         self.archive()?.rename(old_path, new_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use wasiverse_wasi_p1::Errno;
+
+    #[test]
+    fn an_archive_that_could_not_be_read_once_is_read_at_the_next_call() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("a.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"hello").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let reads = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&reads);
+        let fs = LateArchive::mount(move || {
+            let mut reads = counted.lock().unwrap();
+            *reads += 1;
+            match *reads {
+                1 => Err(FsError::errno(Errno::Mfile)),
+                _ => ZipFs::from_bytes_with_budget(bytes.clone(), StagedByteBudget::new(1024)),
+            }
+        });
+        let size = || fs.stat_path("a.txt", true).map(|stat| stat.size);
+        assert_eq!(size().unwrap_err().errno, Errno::Mfile);
+        assert_eq!(size().unwrap(), 5);
+        assert_eq!(size().unwrap(), 5);
+        assert_eq!(*reads.lock().unwrap(), 2);
     }
 }

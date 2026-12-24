@@ -391,14 +391,11 @@ fn open(path: &Path) -> Result<File, Error> {
 /// nothing of the file, and passes once some are closed.
 fn is_out_of_files(e: &std::io::Error) -> bool {
     #[cfg(unix)]
-    {
-        matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
-    }
+    const CODES: [i32; 2] = [libc::EMFILE, libc::ENFILE];
+    // ERROR_TOO_MANY_OPEN_FILES.
     #[cfg(not(unix))]
-    {
-        let _ = e;
-        false
-    }
+    const CODES: [i32; 1] = [4];
+    e.raw_os_error().is_some_and(|code| CODES.contains(&code))
 }
 
 /// Read the file `handle` is open on whole, check it against its pin, and give the handle back at

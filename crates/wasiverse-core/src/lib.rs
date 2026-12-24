@@ -87,7 +87,9 @@ struct KnownModule {
 fn unopened_grant(step: &str, path: &Path, e: &wasi_p1::FsError) -> CoreError {
     let failed = format!("failed {step} host grant '{}'", path.display());
     match e.errno {
-        wasi_p1::Errno::Mfile => CoreError::Io(platform::out_of_files(failed)),
+        wasi_p1::Errno::Mfile | wasi_p1::Errno::Nfile => {
+            CoreError::Io(platform::out_of_files(failed))
+        }
         _ => CoreError::InvalidGrant(format!("{failed}: {e}")),
     }
 }

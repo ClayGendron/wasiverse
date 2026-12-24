@@ -11,6 +11,7 @@
 use crate::error::{Error, Feature, KnownNames, PrepareStep, SnapshotUse};
 use crate::snapshot::Snapshot;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use wasiverse_catalog::{CatalogManifest, ExecModel, ProgramEntry};
 use wasiverse_core::SandboxEngine;
@@ -626,8 +627,8 @@ fn attach_python_library(
         match kept {
             Some(archive) => Ok(archive),
             None => {
-                let outer = ServedFile::open(lib_fs, &outer)?;
-                ZipFs::from_inner_member_of(outer, name, shared_budget)
+                let outer = ServedFile::open(Arc::clone(&lib_fs), &outer)?;
+                ZipFs::from_inner_member_of(outer, name, shared_budget.clone())
             }
         }
     });
@@ -672,7 +673,7 @@ fn attach_perl_library(
             }
             let zip_bytes = wasiverse_store::read_again(&library)
                 .map_err(|e| FsError::fault(Errno::Io, e.to_string()))?;
-            ZipFs::from_bytes_with_budget(zip_bytes, shared_budget)
+            ZipFs::from_bytes_with_budget(zip_bytes, shared_budget.clone())
         });
         mounts.push(MountSpec::builtin(
             "/usr/local".to_string(),

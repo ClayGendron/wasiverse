@@ -964,7 +964,6 @@ fn io_error_to_fs_error(err: std::io::Error) -> FsError {
             libc::EPERM => Some(Errno::Perm),
             libc::ENOSPC => Some(Errno::NoSpc),
             libc::EFBIG => Some(Errno::Fbig),
-            libc::EMFILE => Some(Errno::Mfile),
             libc::EBUSY => Some(Errno::Busy),
             libc::EINVAL => Some(Errno::Inval),
             _ => None,

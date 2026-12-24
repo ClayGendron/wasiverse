@@ -799,15 +799,23 @@ impl SessionMachine {
             let deadline = if ends_at_lifetime { left } else { time_limit };
             arm_store_epoch(&mut live.store, deadline);
 
-            if max_fuel == Some(0) {
-                // A turn with no fuel is stopped at its limit before its code runs, and the
-                // files an earlier turn left open go as at any stop.
+            // A turn whose session is past its lifetime, or one with no fuel, is stopped at its
+            // limit before its code runs, and the files an earlier turn left open go as at any
+            // stop.
+            let stopped = if ends_at_lifetime && left == Some(Duration::ZERO) {
+                Some(Termination::Deadline)
+            } else if max_fuel == Some(0) {
+                Some(Termination::OutOfFuel)
+            } else {
+                None
+            };
+            if let Some(stopped) = stopped {
                 end_open_files(&mut live.store, Ending::Stopped).await;
-                let run = run_output(&mut live.store, Termination::OutOfFuel, Some(0));
+                let run = run_output(&mut live.store, stopped.clone(), Some(0));
                 return Ok(TurnStepFinished {
                     live,
                     output: turn_output(run, true),
-                    fatal_reason: Some(SessionEnd::Stopped(Termination::OutOfFuel)),
+                    fatal_reason: Some(SessionEnd::Stopped(stopped)),
                     ending: Ending::Stopped,
                     ends_at_lifetime,
                 });
