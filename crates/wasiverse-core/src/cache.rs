@@ -4,6 +4,7 @@
 //! call to `wasmtime::Module::deserialize_open_file` in `deserialize_verified_file`, after OS
 //! ownership, permission, link-count, and pinned-digest checks have succeeded.
 
+use crate::KnownModules;
 use crate::error::CoreError;
 #[cfg(feature = "cranelift")]
 use crate::error::not_compiled;
@@ -18,7 +19,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use wasiverse_catalog::{current_host_platform, sha256_hex, verify_bytes_sha256};
 use wasmtime::{Engine, Module};
 
@@ -29,8 +30,11 @@ pub const DEFAULT_ARBITRARY_LRU_BYTES: usize = 128 * 1024 * 1024;
 /// two of the 65,530 ranges of memory that Linux lets a process have.
 const MOST_KEPT_MODULES: usize = 4096;
 
-/// How many caches keep modules of the caller's own files. Each engine has one.
+/// How many caches have kept a module of the caller's own files. Each engine has one cache.
 static CACHES_IN_USE: AtomicUsize = AtomicUsize::new(0);
+
+/// The caches of the engines there are. It is never held while one of them is.
+static CACHES: Mutex<Vec<Weak<Mutex<LruInner>>>> = Mutex::new(Vec::new());
 
 /// What is being made now, by its key. A caller who wants what another is making waits for it,
 /// so many first requests for one program compile it once, and hold the memory of one compile.
@@ -1283,13 +1287,16 @@ fn verify_sidecar_for_file(
 pub struct ArbitraryWasmCache {
     #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
     max_bytes: usize,
-    inner: Mutex<LruInner>,
+    /// No thread holds two of these at once.
+    inner: Arc<Mutex<LruInner>>,
     #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
     under_way: UnderWay<[u8; 32]>,
 }
 
-#[derive(Default)]
 struct LruInner {
+    /// What the engine remembers of the modules. It remembers one of these for as long as it is
+    /// kept.
+    known: Arc<Mutex<KnownModules>>,
     /// Whether this cache is counted among [`CACHES_IN_USE`].
     is_counted: bool,
     total_bytes: usize,
@@ -1308,12 +1315,8 @@ struct KeptModule {
 /// A module the [`ArbitraryWasmCache`] gave.
 pub struct OwnModule {
     pub module: Module,
-    /// The file it was compiled from.
-    key: [u8; 32],
     /// False only when the file is proven to have no `start` section.
     pub may_have_start: bool,
-    /// The modules the cache let go of to keep this one.
-    pub let_go: Vec<Module>,
 }
 
 impl LruInner {
@@ -1323,43 +1326,54 @@ impl LruInner {
         kept.used = self.uses;
         Some(OwnModule {
             module: kept.module.clone(),
-            key: *key,
             may_have_start: kept.may_have_start,
-            let_go: Vec::new(),
         })
     }
 
-    /// Keep `module`, and let go of those used longest ago until there is room.
-    #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
-    fn keep(&mut self, key: [u8; 32], module: KeptModule, max: (usize, usize)) -> Vec<Module> {
-        let (max_bytes, max_modules) = max;
-        let mut let_go = Vec::new();
-        if module.bytes > max_bytes {
-            return let_go;
-        }
-        let caches = if std::mem::replace(&mut self.is_counted, true) {
-            CACHES_IN_USE.load(Ordering::Relaxed)
-        } else {
-            CACHES_IN_USE.fetch_add(1, Ordering::Relaxed) + 1
+    fn known(&self) -> MutexGuard<'_, KnownModules> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Let go of the module used longest ago. False when there is none.
+    fn let_go_of_one(&mut self) -> bool {
+        let oldest = self.entries.iter().min_by_key(|(_, kept)| kept.used);
+        let Some(oldest) = oldest.map(|(key, _)| *key) else {
+            return false;
         };
-        let max_modules = max_modules / caches.max(1);
+        if let Some(kept) = self.entries.remove(&oldest) {
+            self.total_bytes = self.total_bytes.saturating_sub(kept.bytes);
+            self.known().forget(&kept.module);
+        }
+        true
+    }
+
+    /// Keep `module`, and let go of those used longest ago until there is room. `max` is the
+    /// bytes this cache may hold, and its share of the modules, asked for once it is counted.
+    /// True when this cache is counted now and was not before, so the others' shares are smaller.
+    #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
+    fn keep(&mut self, key: [u8; 32], module: KeptModule, max: (usize, fn() -> usize)) -> bool {
+        let (max_bytes, share) = max;
+        if module.bytes > max_bytes {
+            return false;
+        }
+        let is_new = !std::mem::replace(&mut self.is_counted, true);
+        if is_new {
+            CACHES_IN_USE.fetch_add(1, Ordering::Relaxed);
+        }
+        let share = share();
         while self.total_bytes.saturating_add(module.bytes) > max_bytes
-            || self.entries.len() >= max_modules.max(1)
+            || self.entries.len() >= share
         {
-            let oldest = self.entries.iter().min_by_key(|(_, kept)| kept.used);
-            let Some(oldest) = oldest.map(|(key, _)| *key) else {
+            if !self.let_go_of_one() {
                 break;
-            };
-            if let Some(kept) = self.entries.remove(&oldest) {
-                self.total_bytes = self.total_bytes.saturating_sub(kept.bytes);
-                let_go.push(kept.module);
             }
         }
+        self.known().record(&module.module, !module.may_have_start);
         self.uses += 1;
         self.total_bytes += module.bytes;
         let used = self.uses;
         self.entries.insert(key, KeptModule { used, ..module });
-        let_go
+        is_new
     }
 }
 
@@ -1371,31 +1385,53 @@ impl Drop for LruInner {
     }
 }
 
-/// How many modules the caches of this process may keep, each an even share. On Linux, a module
-/// compiled in memory holds an open file for as long as it is kept, so they take about half of
-/// the files the process may have open, and leave the rest to the sockets and files of the
-/// program around it.
+/// How many modules each cache of this process may keep, an even share. On Linux, a module
+/// compiled in memory holds an open file for as long as it is kept, so all of them take about
+/// half of the files the process may have open, and leave the rest to the sockets and files of
+/// the program around it.
 #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
-fn most_kept_modules() -> usize {
-    crate::platform::most_open_files()
+fn share_of_modules() -> usize {
+    let most = crate::platform::most_open_files()
         .and_then(|most| usize::try_from(most / 2).ok())
-        .map_or(MOST_KEPT_MODULES, |half| half.min(MOST_KEPT_MODULES))
+        .map_or(MOST_KEPT_MODULES, |half| half.min(MOST_KEPT_MODULES));
+    (most / CACHES_IN_USE.load(Ordering::Relaxed).max(1)).max(1)
+}
+
+/// Hold every cache but `counted` to its share, which `counted` made smaller. Each reads the
+/// count as it holds itself, so one that keeps a module meanwhile either sees the new count or is
+/// met here after it.
+#[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
+fn trim_the_others(counted: &Arc<Mutex<LruInner>>) {
+    let others: Vec<_> = {
+        let mut caches = CACHES.lock().unwrap_or_else(PoisonError::into_inner);
+        caches.retain(|cache| cache.strong_count() > 0);
+        let others = caches.iter().filter_map(Weak::upgrade);
+        others.filter(|c| !Arc::ptr_eq(c, counted)).collect()
+    };
+    for other in others {
+        let mut other = other.lock().unwrap_or_else(PoisonError::into_inner);
+        let share = share_of_modules();
+        while other.entries.len() > share && other.let_go_of_one() {}
+    }
 }
 
 impl ArbitraryWasmCache {
-    pub fn new(max_bytes: usize) -> Self {
+    pub(crate) fn new(max_bytes: usize, known: Arc<Mutex<KnownModules>>) -> Self {
+        let inner = Arc::new(Mutex::new(LruInner {
+            known,
+            is_counted: false,
+            total_bytes: 0,
+            uses: 0,
+            entries: HashMap::new(),
+        }));
+        let mut caches = CACHES.lock().unwrap_or_else(PoisonError::into_inner);
+        caches.retain(|cache| cache.strong_count() > 0);
+        caches.push(Arc::downgrade(&inner));
         Self {
             max_bytes,
-            inner: Mutex::new(LruInner::default()),
+            inner,
             under_way: UnderWay::default(),
         }
-    }
-
-    /// Whether the cache keeps `own`. It lets a module go for others, and keeps none of a file
-    /// larger than all it may hold.
-    pub(crate) fn keeps(&self, own: &OwnModule) -> bool {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        (inner.entries.get(&own.key)).is_some_and(|kept| Module::same(&kept.module, &own.module))
     }
 
     /// The module compiled from `wasm_bytes`, from the cache when these bytes were compiled
@@ -1438,17 +1474,17 @@ impl ArbitraryWasmCache {
                 bytes: wasm_bytes.len().max(1),
                 used: 0,
             };
-            let mut inner = self.inner.lock().unwrap();
-            let let_go = if inner.entries.contains_key(&key) {
-                Vec::new()
-            } else {
-                inner.keep(key, kept, (self.max_bytes, most_kept_modules()))
+            let is_new = {
+                let mut inner = self.inner.lock().unwrap();
+                !inner.entries.contains_key(&key)
+                    && inner.keep(key, kept, (self.max_bytes, share_of_modules))
             };
+            if is_new {
+                trim_the_others(&self.inner);
+            }
             Ok(OwnModule {
                 module,
-                key,
                 may_have_start,
-                let_go,
             })
         }
         #[cfg(not(feature = "cranelift"))]
@@ -2504,7 +2540,7 @@ mod under_way_tests {
     #[test]
     fn callers_who_want_one_file_of_their_own_at_once_have_it_compiled_once() {
         let (engine, wasm) = (Engine::default(), long_to_compile());
-        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES, Arc::default());
         let got = at_once(|| cache.compile_or_get(&engine, &wasm, None).unwrap().module);
         assert!(got.iter().all(|module| Module::same(module, &got[0])));
     }
@@ -2544,7 +2580,7 @@ mod under_way_tests {
         let engine = Engine::default();
         let mut wasm = long_to_compile();
         wasm.extend([200, 1, 0]);
-        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES, Arc::default());
         let got = at_once(|| cache.compile_or_get(&engine, &wasm, None).is_err());
         assert_eq!(got, [true; CALLERS]);
         assert!(cache.under_way.keys.lock().unwrap().is_empty());
@@ -2553,31 +2589,39 @@ mod under_way_tests {
     #[test]
     fn the_module_used_longest_ago_is_let_go_of_first() {
         let engine = Engine::default();
-        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES, Arc::default());
         let get = |name: &str| {
             let wasm = wat::parse_str(format!(r#"(module (func (export "{name}")))"#)).unwrap();
             cache.compile_or_get(&engine, &wasm, None).unwrap().module
         };
         let (a, b) = (get("a"), get("b"));
         assert!(Module::same(&a, &get("a")));
-        let kept = |module: Module| KeptModule {
-            module,
+        let c = Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let kept = |module: &Module| KeptModule {
+            module: module.clone(),
             may_have_start: true,
             bytes: 1,
             used: 0,
         };
-        let most = (DEFAULT_ARBITRARY_LRU_BYTES, 2);
+        let most: (usize, fn() -> usize) = (DEFAULT_ARBITRARY_LRU_BYTES, || 2);
         let mut inner = cache.inner.lock().unwrap();
-        let let_go = inner.keep([1; 32], kept(a.clone()), most);
-        assert_eq!(let_go.len(), 1);
-        assert!(Module::same(&let_go[0], &b));
-        assert_eq!(inner.entries.len(), 2);
+        // It is remembered for as long as it is kept.
+        let are_kept = |inner: &LruInner| {
+            [&a, &b, &c].map(|module| {
+                let is_kept = (inner.entries.values()).any(|k| Module::same(&k.module, module));
+                assert_eq!(is_kept, inner.known().start_of(module).is_some());
+                is_kept
+            })
+        };
+        assert_eq!(are_kept(&inner), [true, true, false]);
+        assert!(!inner.keep([1; 32], kept(&c), most));
+        assert_eq!(are_kept(&inner), [true, false, true]);
         // One too large for the cache is given, not kept, and nothing is let go of for it.
         let large = KeptModule {
             bytes: DEFAULT_ARBITRARY_LRU_BYTES + 1,
-            ..kept(b)
+            ..kept(&b)
         };
-        assert!(inner.keep([2; 32], large, most).is_empty());
-        assert_eq!(inner.entries.len(), 2);
+        inner.keep([2; 32], large, most);
+        assert_eq!(are_kept(&inner), [true, false, true]);
     }
 }

@@ -271,7 +271,7 @@ impl SessionMachine {
         let mut live = poll_sync_future(
             &slot_for_poll,
             Box::pin(async move {
-                let is_start_free = known.starts_as.is_some();
+                let is_start_free = known.is_start_free;
                 if is_start_free {
                     store.set_fuel(SETUP_FUEL_BUDGET).map_err(|e| {
                         CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}"))

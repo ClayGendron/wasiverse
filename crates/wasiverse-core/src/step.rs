@@ -1110,7 +1110,7 @@ impl StepMachine {
             // identical across CoW (Linux) and non-CoW (macOS/Windows) platforms. Any module with
             // a `start` section (or unknown provenance, fail-closed) pays directly from guest fuel
             // and yields every `fuel_slice` instructions during instantiation.
-            let pre_budget = if known.starts_as.is_some() {
+            let pre_budget = if known.is_start_free {
                 store
                     .set_fuel(SETUP_FUEL_BUDGET)
                     .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;

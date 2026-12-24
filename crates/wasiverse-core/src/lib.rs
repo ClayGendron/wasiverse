@@ -68,7 +68,26 @@ pub struct SandboxEngine {
     pool_config: PoolConfig,
     module_cache: ModuleCache,
     arbitrary_cache: ArbitraryWasmCache,
-    known_modules: Mutex<KnownModules>,
+    /// Taken alone, or by the cache of the caller's own files while it holds itself.
+    known_modules: Arc<Mutex<KnownModules>>,
+}
+
+/// A module linked and ready to start, and whether it is proven to have no `start` section. The
+/// instance of one so proven costs its program no fuel, so the proof goes with it, and what a
+/// program uses does not depend on what the engine still remembers.
+pub struct Prelinked {
+    pre: InstancePre<StoreState>,
+    is_start_free: bool,
+}
+
+/// What the engine remembers of the module, if anything, says whether it has a `start` section.
+impl From<InstancePre<StoreState>> for Prelinked {
+    fn from(pre: InstancePre<StoreState>) -> Self {
+        Self {
+            pre,
+            is_start_free: false,
+        }
+    }
 }
 
 /// A module that was loaded: whether it is proven to have no `start` section, and what its
@@ -107,11 +126,6 @@ impl KnownModules {
         module.image_range().start as usize
     }
 
-    fn knows(&self, module: &Module) -> bool {
-        (self.by_address.get(&Self::address(module)))
-            .is_some_and(|known| Module::same(&known.module, module))
-    }
-
     fn record(&mut self, module: &Module, is_start_free: bool) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         self.uses += 1;
@@ -144,13 +158,18 @@ impl KnownModules {
         let known = self.by_address.get_mut(&Self::address(module))?;
         known.used = self.uses;
         Module::same(&known.module, module).then(|| KnownStart {
+            is_start_free: known.is_start_free,
             starts_as: known.is_start_free.then_some(known.number),
             writes: Some(known.writes.clone()),
         })
     }
 
     fn forget(&mut self, module: &Module) {
-        self.by_address.remove(&Self::address(module));
+        let address = Self::address(module);
+        if (self.by_address.get(&address)).is_some_and(|known| Module::same(&known.module, module))
+        {
+            self.by_address.remove(&address);
+        }
     }
 }
 
@@ -194,7 +213,9 @@ impl SandboxEngine {
 
         let module_cache =
             ModuleCache::new(&engine, pool_config.cpu_profile.clone(), cache_config)?;
-        let arbitrary_cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+        let known_modules = Arc::default();
+        let arbitrary_cache =
+            ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES, Arc::clone(&known_modules));
 
         Ok(Self {
             engine,
@@ -204,7 +225,7 @@ impl SandboxEngine {
             pool_config,
             module_cache,
             arbitrary_cache,
-            known_modules: Mutex::new(KnownModules::default()),
+            known_modules,
         })
     }
 
@@ -215,14 +236,17 @@ impl SandboxEngine {
         }
     }
 
-    /// What is known of `module` as it starts. One that is not remembered may have a `start`
-    /// section.
-    fn known_start(&self, module: &Module) -> KnownStart {
-        self.known_modules
+    /// What is known of a module as it starts. One that is neither proven nor remembered may have
+    /// a `start` section.
+    fn known_start(&self, linked: &Prelinked) -> KnownStart {
+        let mut known = self
+            .known_modules
             .lock()
             .ok()
-            .and_then(|mut known| known.start_of(module))
-            .unwrap_or_default()
+            .and_then(|mut known| known.start_of(linked.pre.module()))
+            .unwrap_or_default();
+        known.is_start_free |= linked.is_start_free;
+        known
     }
 
     pub fn engine(&self) -> &Arc<Engine> {
@@ -293,14 +317,15 @@ impl SandboxEngine {
     /// Start a suspendable `StepMachine` on a pre-linked module.
     pub fn start_step_machine(
         &self,
-        pre: InstancePre<StoreState>,
+        pre: impl Into<Prelinked>,
         config: RunConfig,
     ) -> Result<StepMachine, CoreError> {
         process().check_not_forked()?;
-        let known = self.known_start(pre.module());
+        let linked = pre.into();
+        let known = self.known_start(&linked);
         StepMachine::start(
             Arc::clone(&self.engine),
-            pre,
+            linked.pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
@@ -312,7 +337,7 @@ impl SandboxEngine {
     /// Execute a pre-linked module synchronously on the caller's thread.
     pub fn run_sync<F>(
         &self,
-        pre: InstancePre<StoreState>,
+        pre: impl Into<Prelinked>,
         config: RunConfig,
         handler: F,
     ) -> Result<RunOutput, CoreError>
@@ -333,23 +358,15 @@ impl SandboxEngine {
         wasm_bytes: &[u8],
         allow_host_call: bool,
         limits: Option<&wasm_limits::WasmLimits>,
-    ) -> Result<InstancePre<StoreState>, CoreError> {
+    ) -> Result<Prelinked, CoreError> {
         process().check_not_forked()?;
         let own = self
             .arbitrary_cache
             .compile_or_get(&self.engine, wasm_bytes, limits)?;
-        if let Ok(mut known) = self.known_modules.lock() {
-            for module in &own.let_go {
-                known.forget(module);
-            }
-            // One the cache has let go of, for another thread's perhaps, is not remembered, since
-            // nothing would have it forgotten. What the cache lets go of from here on is forgotten
-            // after this.
-            if known.knows(&own.module) || self.arbitrary_cache.keeps(&own) {
-                known.record(&own.module, !own.may_have_start);
-            }
-        }
-        self.prepare_module(&own.module, allow_host_call)
+        Ok(Prelinked {
+            pre: self.prepare_module(&own.module, allow_host_call)?,
+            is_start_free: !own.may_have_start,
+        })
     }
 
     /// Compile and run a WebAssembly file of the caller's own, as
@@ -373,7 +390,7 @@ impl SandboxEngine {
     /// Open a persistent `SessionMachine` on a pre-linked reactor module.
     pub fn open_session<F>(
         &self,
-        pre: InstancePre<StoreState>,
+        pre: impl Into<Prelinked>,
         config: SessionConfig,
         handler: F,
     ) -> Result<SessionMachine, CoreError>
@@ -381,10 +398,11 @@ impl SandboxEngine {
         F: FnMut(u64, HostRequest) -> HostReply,
     {
         process().check_not_forked()?;
-        let known = self.known_start(pre.module());
+        let linked = pre.into();
+        let known = self.known_start(&linked);
         SessionMachine::open(
             Arc::clone(&self.engine),
-            pre,
+            linked.pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
@@ -397,7 +415,7 @@ impl SandboxEngine {
     /// Run a reactor module's `prepare` export once and return a captured `Snapshot`.
     pub fn prepare_snapshot<F>(
         &self,
-        pre: InstancePre<StoreState>,
+        pre: impl Into<Prelinked>,
         config: SessionConfig,
         prelude_code: &str,
         provenance: SnapshotProvenance,
@@ -407,14 +425,15 @@ impl SandboxEngine {
         F: FnMut(u64, HostRequest) -> HostReply,
     {
         process().check_not_forked()?;
-        let known = self.known_start(pre.module());
+        let linked = pre.into();
+        let known = self.known_start(&linked);
         prepare_snapshot(
             Arc::clone(&self.engine),
-            pre,
+            linked.pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
-            known.starts_as.is_some(),
+            known.is_start_free,
             config,
             prelude_code,
             provenance,

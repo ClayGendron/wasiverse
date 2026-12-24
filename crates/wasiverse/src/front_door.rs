@@ -674,7 +674,7 @@ impl Started {
     fn into_run(
         mut self,
         engine: &SandboxEngine,
-        pre: wasiverse_core::wasmtime::InstancePre<wasiverse_core::step::StoreState>,
+        pre: impl Into<wasiverse_core::Prelinked>,
         guard: Option<wasiverse_core::grants::ActiveGrantGuard>,
     ) -> Result<Run, Error> {
         self.setup.deadline_at = self
