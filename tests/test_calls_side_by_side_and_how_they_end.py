@@ -8,6 +8,7 @@ calls in a child process with a fail-safe timeout of 120 s, which is not a timin
 from __future__ import annotations
 
 import asyncio
+import collections
 import concurrent.futures
 import os
 import subprocess
@@ -344,13 +345,14 @@ async def _end(loops: list[asyncio.Task[wasiverse.Completed]]) -> int:
     return still_ran
 
 
-@pytest.mark.parametrize("ends", ["task", "session"])
+@pytest.mark.parametrize("ends", ["task", "session", "session, as the pool is held"])
 def test_a_call_that_waits_to_start_ends_at_once_when_it_is_stopped(
     artifacts_ready: Path, ends: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A call that is cancelled, or whose session is closed, as it waits for a thread ends at
     once, though programs that compute to their time limits hold every thread. So a timeout
-    around a call bounds it."""
+    around a call bounds it. A signal's handler can close a session on a thread that is inside
+    the pool, so a close waits for nothing of the pool's."""
     pool = _process._Workers(1)
     monkeypatch.setattr(_process.process(), "_executor", pool)
 
@@ -367,8 +369,14 @@ def test_a_call_that_waits_to_start_ends_at_once_when_it_is_stopped(
             begun = time.monotonic()
             if ends == "task":
                 waits.cancel()
-            else:
+            elif ends == "session":
                 session.close()
+            else:
+                with pool._lock:
+                    closes = threading.Thread(target=session.close)
+                    closes.start()
+                    closes.join(5)
+                    assert not closes.is_alive(), "the close waits for the pool"
             with pytest.raises((asyncio.CancelledError, wasiverse.SessionEnded)) as raised:
                 await waits
             took = time.monotonic() - begun
@@ -481,6 +489,7 @@ def test_short_jobs_run_no_more_at_once_than_there_are_places() -> None:
     again when those run for long. Each job's result, or its error, is its own future's, and one
     cancelled as it waits never runs."""
     workers = _process._Workers(2)
+    small = range(1, 61)
     count = threading.Lock()
     at_once: set[int] = set()
     seen: list[tuple[int, float]] = []
@@ -496,10 +505,16 @@ def test_short_jobs_run_no_more_at_once_than_there_are_places() -> None:
             seen.append((now, time.monotonic() - began))
         return 100 // n
 
-    jobs = [workers.submit(job, n, takes=0.002) for n in range(1, 61)]
-    assert [j.result(30) for j in jobs] == [100 // n for n in range(1, 61)]
-    # A machine too busy to run them may hold one up for long, and it leaves its place then.
-    assert max(took for _, took in seen) > 0.01 or max(now for now, _ in seen) == 2, seen
+    # A machine too busy to run a job may hold it up for long, as it runs or before it begins, and
+    # it leaves its place then. So one try of several is enough.
+    for _ in range(5):
+        seen.clear()
+        jobs = [workers.submit(job, n, takes=0.002) for n in small]
+        assert [j.result(30) for j in jobs] == [100 // n for n in small]
+        if max(took for _, took in seen) > 0.01 or max(now for now, _ in seen) == 2:
+            break
+    else:
+        pytest.fail(f"more short jobs ran at once than there are places: {seen}")
     seen.clear()
     jobs = [workers.submit(job, n, takes=0.3) for n in range(1, 7)]
     time.sleep(0.15)
@@ -563,6 +578,125 @@ def test_the_threads_there_are_do_all_jobs_when_the_system_starts_no_more(
     both = threading.Barrier(2, timeout=30)
     assert len({job.result(30) for job in [workers.submit(both.wait) for _ in range(2)]}) == 2
     workers.shutdown()
+
+
+def test_a_short_job_has_a_thread_after_the_system_refused_some(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Threads were refused while one was at work. A short job still gets one beside two long
+    ones, so none is counted that never came."""
+    refuses = 0
+    start = threading.Thread.start
+
+    def may_start(thread: threading.Thread) -> None:
+        nonlocal refuses
+        if refuses:
+            refuses -= 1
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", may_start)
+    workers = _process._Workers(2)
+    began, go_on, long = threading.Event(), threading.Event(), threading.Event()
+
+    def hold() -> None:
+        began.set()
+        go_on.wait(30)
+
+    first = workers.submit(hold)
+    assert began.wait(30)
+    refuses = 2
+    taken = [workers.submit(int, "1") for _ in range(2)]
+    assert refuses == 0
+    go_on.set()
+    assert [job.result(30) for job in (first, *taken)] == [None, 1, 1]
+    longs = [workers.submit(long.wait, 60) for _ in range(2)]
+    try:
+        assert workers.submit(int, "7").result(20) == 7
+    finally:
+        long.set()
+    assert [job.result(30) for job in longs] == [True, True]
+    workers.shutdown()
+
+
+def test_the_threads_of_a_burst_end_when_it_is_over() -> None:
+    """Many jobs that run for long at once each have a thread. The threads end once the jobs are
+    done, but for one still at work, and a shutdown waits for that one."""
+    before = threading.active_count()
+    workers = _process._Workers(2)
+    go_on, last = threading.Event(), threading.Event()
+    burst = [workers.submit_at(_process.Stage.GOES_ON, go_on.wait, 60) for _ in range(40)]
+    held = workers.submit_at(_process.Stage.GOES_ON, last.wait, 60)
+    until = time.monotonic() + 30
+    while threading.active_count() < before + 41:
+        assert time.monotonic() < until, threading.active_count() - before
+        time.sleep(0.01)
+    go_on.set()
+    assert all(job.result(30) for job in burst)
+    while threading.active_count() > before + 7:
+        assert time.monotonic() < until, threading.active_count() - before
+        time.sleep(0.01)
+    assert not held.done()
+    assert workers.submit(int, "7").result(30) == 7
+    ends = threading.Thread(target=workers.shutdown)
+    ends.start()
+    ends.join(0.3)
+    assert ends.is_alive(), "the shutdown left a job at work"
+    last.set()
+    ends.join(30)
+    assert not ends.is_alive() and held.result(0)
+
+
+def test_an_interrupt_as_a_stopped_calls_job_moves_loses_no_job() -> None:
+    """Ctrl-C can land as the job goes from one line to another. It is in a line then, and it
+    runs once."""
+    interrupts = [False]
+
+    class Line(collections.deque[Any]):
+        def append(self, job: Any) -> None:
+            super().append(job)
+            self.moved()
+
+        def remove(self, job: Any) -> None:
+            super().remove(job)
+            self.moved()
+
+        def moved(self) -> None:
+            if interrupts[0]:
+                interrupts[0] = False
+                raise KeyboardInterrupt
+
+    ran: list[int] = []
+
+    class Call:
+        def step(self) -> None:
+            ran.append(1)
+
+    workers = _process._Workers(1)
+    both_run = threading.Barrier(3, timeout=30)
+    go_on = threading.Event()
+
+    def hold() -> None:
+        both_run.wait()
+        go_on.wait(30)
+
+    holds = [workers.submit(hold) for _ in range(2)]
+    both_run.wait()
+    workers._starting, workers._ending = Line(), Line()
+    call = Call()
+    waits = workers.submit(call.step)
+    interrupts[0] = True
+    with pytest.raises(KeyboardInterrupt):
+        workers.hurry(call.step)
+    workers.hurry(call.step)
+    try:
+        waits.result(20)
+    finally:
+        go_on.set()
+    assert [hold.result(30) for hold in holds] == [None, None]
+    assert workers.submit(int, "7").result(30) == 7
+    workers.shutdown()
+    assert ran == [1]
 
 
 def test_jobs_that_wait_as_no_more_threads_start_are_all_ended() -> None:

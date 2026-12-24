@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import dataclasses
+import functools
 import os
 import threading
 import warnings
@@ -20,7 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from wasiverse import _door_tools, _drive, _run, _validate
-from wasiverse._process import process, translate_native_error
+from wasiverse._process import hurry, process, translate_native_error
 from wasiverse._snapshot import Snapshot
 from wasiverse._types import (
     _UNSET,
@@ -86,6 +88,18 @@ class _TurnCancel(threading.Event):
     def __init__(self, user: threading.Event | None) -> None:
         super().__init__()
         self._user = user
+        # What tells the loop of an async turn that the turn was stopped.
+        self.tell_loop: Callable[[], object] | None = None
+
+    def hurry(self) -> None:
+        """Let the step of a stopped turn wait for no place. A close may run in a signal's
+        handler or as an object is collected, on a thread that is inside the pool and holds its
+        lock. So the turn's loop does it, which takes no lock to be told. A closed loop has no
+        turn left to hurry."""
+        tell_loop = self.tell_loop
+        if tell_loop is not None:
+            with contextlib.suppress(RuntimeError):
+                tell_loop()
 
     def is_set(self) -> bool:
         return super().is_set() or (self._user is not None and self._user.is_set())
@@ -617,6 +631,13 @@ class Session:
                 None,
                 True,
             )
+            pool = executor if executor is not None else process().get_executor()
+            hurry_step = functools.partial(hurry, pool, turn[0].step)
+            turn[2].tell_loop = functools.partial(loop.call_soon_threadsafe, hurry_step)
+            if turn[0].ended() is not None:
+                # A close that came before this line told no loop. The step is submitted before
+                # the loop runs this.
+                loop.call_soon(hurry_step)
             try:
                 out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
             except BaseException as exc:
@@ -665,8 +686,9 @@ class Session:
                 active = self._active_turn_cancel
                 if active is not None:
                     active.set()
-                # A turn whose step still waits for a place has ended, and its caller hears so now.
-                process().hurry(native.step)
+                    # A turn whose step still waits for a place has ended, and its caller hears
+                    # so now.
+                    active.hurry()
                 # A wait that was cut short leaves the session to the thread still in it, whose
                 # shutdown may yet ask for the files the mounts' adapters hold.
                 if within_s is None or native.wait_ended(0.0) is not None:
