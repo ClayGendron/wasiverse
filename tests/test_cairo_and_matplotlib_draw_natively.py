@@ -445,3 +445,26 @@ def test_matplotlib_reads_a_font_file_once(artifacts_ready: Path) -> None:
     """A font of the usual size is read whole, once, and not in the thousands of small pieces a
     drawing asks for."""
     assert printed(python(FONT_READS, env=MPL_ENV)) == "[True] [True]\n"
+
+
+DAMAGED_FONT = """
+import io
+from matplotlib import font_manager, ft2font
+whole = font_manager.findfont("DejaVu Sans")
+data = bytearray(open(whole, "rb").read())
+entry = data.index(b"glyf")
+data[entry + 12:entry + 16] = (2 * len(data)).to_bytes(4, "big")
+open("/damaged.ttf", "wb").write(data)
+def size(source):
+    font = ft2font.FT2Font(source)
+    font.set_text("The quick brown fox")
+    return font.get_width_height()
+sizes = [size(source) for source in (whole, "/damaged.ttf", io.BytesIO(data))]
+print(sizes[0] == sizes[1] == sizes[2], sizes)
+"""
+
+
+def test_a_font_with_a_table_too_long_for_its_file_draws_its_text(artifacts_ready: Path) -> None:
+    """Matplotlib draws such a font, since its glyphs are there, and so does the font's one read."""
+    got = printed(python(DAMAGED_FONT, root=True, env=MPL_ENV))
+    assert got.startswith("True "), got

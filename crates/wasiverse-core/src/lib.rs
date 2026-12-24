@@ -45,6 +45,7 @@ use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{HostReply, HostRequest, RunOutput, StepMachine, StoreState, drive_sync};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse_wasi_p1::register_wasi_p1;
 use wasmtime::{Config, Engine, InstancePre, Linker, Module};
@@ -52,8 +53,8 @@ use wasmtime::{Config, Engine, InstancePre, Linker, Module};
 #[cfg(feature = "pooling")]
 use wasmtime::{Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
 
-/// The most modules a `SandboxEngine` remembers. One of the caller's own is forgotten as its
-/// module is let go of, so this is met only by more programs than any catalog has.
+/// The most modules a `SandboxEngine` remembers. One of the caller's own is remembered only while
+/// its module is kept, so this is met only by more programs than any catalog has.
 const MOST_KNOWN_MODULES: usize = 8192;
 
 /// Shared sandbox engine wrapping one trimmed Wasmtime `Engine`, its `EpochTicker` registration,
@@ -74,6 +75,8 @@ pub struct SandboxEngine {
 /// starts write first.
 struct KnownModule {
     module: Module,
+    /// A number no other module has, or had, in this process.
+    number: u64,
     is_start_free: bool,
     writes: Writes,
     used: u64,
@@ -84,9 +87,7 @@ struct KnownModule {
 fn unopened_grant(step: &str, path: &Path, e: &wasi_p1::FsError) -> CoreError {
     let failed = format!("failed {step} host grant '{}'", path.display());
     match e.errno {
-        wasi_p1::Errno::Mfile => CoreError::Io(std::io::Error::other(format!(
-            "{failed}: this process has as many files open as it may"
-        ))),
+        wasi_p1::Errno::Mfile => CoreError::Io(platform::out_of_files(failed)),
         _ => CoreError::InvalidGrant(format!("{failed}: {e}")),
     }
 }
@@ -104,7 +105,13 @@ impl KnownModules {
         module.image_range().start as usize
     }
 
+    fn knows(&self, module: &Module) -> bool {
+        (self.by_address.get(&Self::address(module)))
+            .is_some_and(|known| Module::same(&known.module, module))
+    }
+
     fn record(&mut self, module: &Module, is_start_free: bool) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         self.uses += 1;
         let used = self.uses;
         if let Some(known) = self.by_address.get_mut(&Self::address(module)) {
@@ -122,6 +129,7 @@ impl KnownModules {
             Self::address(module),
             KnownModule {
                 module: module.clone(),
+                number: NEXT.fetch_add(1, Ordering::Relaxed),
                 is_start_free,
                 writes: Writes::default(),
                 used,
@@ -134,7 +142,7 @@ impl KnownModules {
         let known = self.by_address.get_mut(&Self::address(module))?;
         known.used = self.uses;
         Module::same(&known.module, module).then(|| KnownStart {
-            is_start_free: known.is_start_free,
+            starts_as: known.is_start_free.then_some(known.number),
             writes: Some(known.writes.clone()),
         })
     }
@@ -332,7 +340,12 @@ impl SandboxEngine {
             for module in &own.let_go {
                 known.forget(module);
             }
-            known.record(&own.module, !own.may_have_start);
+            // One the cache has let go of, for another thread's perhaps, is not remembered, since
+            // nothing would have it forgotten. What the cache lets go of from here on is forgotten
+            // after this.
+            if known.knows(&own.module) || self.arbitrary_cache.keeps(&own) {
+                known.record(&own.module, !own.may_have_start);
+            }
         }
         self.prepare_module(&own.module, allow_host_call)
     }
@@ -399,7 +412,7 @@ impl SandboxEngine {
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
-            known.is_start_free,
+            known.starts_as.is_some(),
             config,
             prelude_code,
             provenance,
@@ -541,8 +554,9 @@ pub fn host_target_triple() -> Option<&'static str> {
 
 /// How many memories a pool has for each instance. A memory that last held the same module is
 /// the quickest to start, and one that held another has to be mapped anew, so a pool that runs
-/// many small files of the caller's own is faster with more memories than runs.
-const MEMORIES_FOR_EACH_INSTANCE: u32 = 16;
+/// many small files of the caller's own is faster with more memories than runs. Each may keep
+/// `linear_memory_keep_resident` bytes for as long as the pool is there.
+const MEMORIES_FOR_EACH_INSTANCE: u32 = 8;
 
 /// The same on a system that has no room for the addresses of so many. A memory takes 4 GiB of
 /// them, and some 64-bit Arm systems give a process 512 GiB in all.

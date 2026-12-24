@@ -7,20 +7,21 @@
 //! deferred allocation is infallible and no ref'd Node-API handle can ever leak.
 //!
 //! A job runs in a place, one for each processor, and leaves it to the next once it has run for
-//! long, as [`Places`] says. A job whose call is stopped while it waits needs no place at all.
+//! long, as [`Places`] says. A job whose call is stopped needs no place at all.
 
 use crate::places::Places;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
+use wasiverse::CancelHandle;
 
 /// The most calls that wait at once for a worker to start them.
 pub const WORKER_QUEUE_CAPACITY: usize = 256;
 
-/// A job and the number it waits under.
+/// A job, and what stops the call it steps.
 struct Job {
-    number: u64,
+    cancel: CancelHandle,
     run: Box<dyn FnOnce() + Send + 'static>,
 }
 
@@ -29,9 +30,9 @@ struct Job {
 pub enum Stage {
     /// It starts the call.
     Starts,
-    /// The call is under way, and goes on after its caller answered it. It goes ahead of the
-    /// calls yet to start, and finds room however many of them wait. A call under way holds
-    /// memory, and a new one would only make it hold it for longer.
+    /// The call is under way, and goes on after its caller answered it or its sleep ended. It
+    /// goes ahead of the calls yet to start, and finds room however many of them wait. A call
+    /// under way holds memory, and its time limit runs.
     GoesOn,
 }
 
@@ -45,18 +46,21 @@ struct PoolInner {
     starting: VecDeque<Job>,
     /// The jobs of calls under way.
     going_on: VecDeque<Job>,
-    /// The jobs whose calls were stopped as they waited. Each has little left to do, so it needs
-    /// no place.
+    /// The jobs whose calls are stopped. Each has little left to do, so it needs no place.
     stopped: VecDeque<Job>,
-    /// How many of those in a row went ahead of a call that waits to start.
+    /// How many of those under way went ahead in a row of a call that waits to start.
     went_ahead: u32,
-    /// The places kept for jobs yet to be submitted, of calls yet to start and of all.
+    /// The room kept for jobs yet to be submitted, of calls yet to start and of all.
     reserved_starts: usize,
     reserved: usize,
-    next_number: u64,
     /// The places the jobs run in.
     places: Places,
-    /// The most jobs that run at once, those that left their places among them.
+    /// How many jobs of stopped calls run now, and the most that do at once.
+    ending: usize,
+    most_ending: usize,
+    /// The most jobs that run at once when a call starts, those that left their places among
+    /// them. A call under way waits for a place alone: its time limit runs, and it would be
+    /// stopped behind programs that compute to the end of theirs.
     most: usize,
     /// How many threads are started for jobs yet to be submitted: one for each place.
     max_starters: usize,
@@ -69,8 +73,14 @@ struct PoolInner {
     handles: Vec<JoinHandle<()>>,
 }
 
+/// A job a thread took, and how it runs.
+enum Taken {
+    InAPlace(Job),
+    Ending(Job),
+}
+
 impl PoolInner {
-    /// Give up or use the place kept for a job at `stage`.
+    /// Give up or use the room kept for a job at `stage`.
     fn unreserve(&mut self, stage: Stage) {
         self.reserved = self.reserved.saturating_sub(1);
         if stage == Stage::Starts {
@@ -83,43 +93,60 @@ impl PoolInner {
         self.starting.len() + self.going_on.len()
     }
 
-    /// How many jobs may start at `now`, beside those that run.
-    fn free(&self, now: Instant) -> usize {
-        let more = self.most.saturating_sub(self.places.running());
-        self.places.free(now).min(more)
+    /// Whether a job of a stopped call waits that may run now.
+    fn one_may_end(&self) -> bool {
+        !self.stopped.is_empty() && (self.ending < self.most_ending || self.shutting_down)
     }
 
-    /// When the next of the jobs that run leaves its place, if one more may run then.
+    /// Whether a job waits that a free place would let run.
+    fn one_wants_a_place(&self) -> bool {
+        !self.going_on.is_empty() || self.one_may_start()
+    }
+
+    /// Whether a call waits that a free place would let start.
+    fn one_may_start(&self) -> bool {
+        !self.starting.is_empty() && (self.places.running() < self.most || self.shutting_down)
+    }
+
+    /// When the next of the jobs that run leaves its place, if a job waits for that.
     fn next_left(&self, now: Instant) -> Option<Instant> {
-        let one_more = self.places.running() < self.most;
-        one_more.then(|| self.places.next_left(now)).flatten()
+        let waits = self.one_wants_a_place() && self.places.free(now) == 0;
+        waits.then(|| self.places.next_left(now)).flatten()
     }
 
     /// The next job a thread may run at `now`.
-    fn next_job(&mut self, now: Instant) -> Option<Job> {
-        if let Some(job) = self.stopped.pop_front() {
-            return Some(job);
+    fn next_job(&mut self, now: Instant) -> Option<Taken> {
+        if self.one_may_end() {
+            return self.stopped.pop_front().map(Taken::Ending);
         }
-        if !self.shutting_down && self.free(now) == 0 {
+        if !self.shutting_down && self.places.free(now) == 0 {
             return None;
         }
-        let one_waits = !self.starting.is_empty();
-        if one_waits && (self.went_ahead >= MOST_AHEAD || self.going_on.is_empty()) {
+        let one_may_start = self.one_may_start();
+        if one_may_start && (self.went_ahead >= MOST_AHEAD || self.going_on.is_empty()) {
             self.went_ahead = 0;
-            return self.starting.pop_front();
+            return self.starting.pop_front().map(Taken::InAPlace);
         }
-        self.went_ahead = if one_waits { self.went_ahead + 1 } else { 0 };
-        self.going_on.pop_front()
+        self.went_ahead = if one_may_start {
+            self.went_ahead + 1
+        } else {
+            0
+        };
+        self.going_on.pop_front().map(Taken::InAPlace)
     }
 
-    /// Take the job numbered `number` out of the line it waits in.
-    fn take(&mut self, number: u64) -> Option<Job> {
-        [&mut self.starting, &mut self.going_on]
-            .into_iter()
-            .find_map(|line| {
-                let at = line.iter().position(|job| job.number == number)?;
-                line.remove(at)
-            })
+    /// Put every job that waits and whose call is stopped with those that need no place.
+    fn part_the_stopped(&mut self) {
+        for line in [&mut self.going_on, &mut self.starting] {
+            if line.iter().any(|job| job.cancel.is_cancelled()) {
+                let (stopped, rest) = std::mem::take(line)
+                    .into_iter()
+                    .partition(|job| job.cancel.is_cancelled());
+                *line = rest;
+                let mut stopped: VecDeque<Job> = stopped;
+                self.stopped.append(&mut stopped);
+            }
+        }
     }
 }
 
@@ -139,6 +166,7 @@ impl Shared {
             .spawn(move || work(&shared))
             .map_err(|_| "failed spawning worker thread")?;
         inner.threads += 1;
+        inner.handles.retain(|handle| !handle.is_finished());
         inner.handles.push(handle);
         Ok(())
     }
@@ -147,10 +175,13 @@ impl Shared {
     /// job that runs leaves its place. A job that no thread can be started for waits for one of
     /// those there are.
     fn see_to_the_queue(self: &Arc<Self>, inner: &mut PoolInner) {
+        if inner.queued() + inner.stopped.len() == 0 {
+            return;
+        }
         let now = Instant::now();
-        let stopped = !inner.stopped.is_empty();
-        let may_run = stopped || (inner.queued() > 0 && inner.free(now) > 0);
-        let may_later = inner.queued() > 0 && !inner.watched && inner.next_left(now).is_some();
+        let may_run =
+            inner.one_may_end() || (inner.one_wants_a_place() && inner.places.free(now) > 0);
+        let may_later = !inner.watched && inner.next_left(now).is_some();
         if !may_run && !may_later {
             return;
         }
@@ -160,9 +191,7 @@ impl Shared {
         }
         // A thread neither asleep nor at work is about to look at the queue, and each that takes
         // a job sees to the rest.
-        let all_at_work = inner.threads == inner.places.running();
-        // One thread more than run jobs answers stopped calls while every other is held.
-        if all_at_work && inner.threads < inner.most + usize::from(stopped) {
+        if inner.threads == inner.places.running() + inner.ending {
             let _ = self.add_thread(inner);
         }
     }
@@ -172,31 +201,28 @@ impl Shared {
 pub struct QueueTicket {
     shared: Arc<Shared>,
     stage: Stage,
-    number: u64,
     committed: bool,
 }
 
 impl QueueTicket {
-    /// The number the job waits under, for [`WorkerPool::stopped`].
-    pub fn number(&self) -> u64 {
-        self.number
-    }
-
-    /// Enqueue a closure into the already-reserved slot and wake a worker thread.
-    pub fn submit<F>(mut self, job: F)
+    /// Enqueue a closure into the already-reserved slot and wake a worker thread. It steps the
+    /// call that `cancel` stops. Once it is stopped, before this or after, the job waits for no
+    /// place.
+    pub fn submit<F>(mut self, cancel: CancelHandle, job: F)
     where
         F: FnOnce() + Send + 'static,
     {
         if let Ok(mut inner) = self.shared.inner.lock() {
             inner.unreserve(self.stage);
-            let job = Job {
-                number: self.number,
-                run: Box::new(job),
+            let run = Box::new(job);
+            // A cancel sets its mark before it looks at the queue, so one of the two sees the
+            // other.
+            let line = match self.stage {
+                _ if cancel.is_cancelled() => &mut inner.stopped,
+                Stage::Starts => &mut inner.starting,
+                Stage::GoesOn => &mut inner.going_on,
             };
-            match self.stage {
-                Stage::Starts => inner.starting.push_back(job),
-                Stage::GoesOn => inner.going_on.push_back(job),
-            }
+            line.push_back(Job { cancel, run });
             self.committed = true;
             self.shared.see_to_the_queue(&mut inner);
         }
@@ -220,8 +246,7 @@ pub struct WorkerPool {
 }
 
 impl WorkerPool {
-    /// A pool with a place for each processor, from 2 to 16, and as many again for jobs that run
-    /// for long.
+    /// A pool with a place for each processor, from 2 to 16.
     pub fn new_default() -> Self {
         let places = std::thread::available_parallelism()
             .map(usize::from)
@@ -242,8 +267,9 @@ impl WorkerPool {
                     went_ahead: 0,
                     reserved_starts: 0,
                     reserved: 0,
-                    next_number: 1,
                     places: Places::new(places),
+                    ending: 0,
+                    most_ending: places,
                     most: 2 * places,
                     max_starters: places,
                     threads: 0,
@@ -272,33 +298,32 @@ impl WorkerPool {
         // sleeping threads. A job no sleeping thread is left for starts one while the pool has
         // room, and never waits behind a long job that a free thread could have run beside.
         let waiting = inner.queued() + inner.reserved;
-        if waiting >= inner.asleep && inner.threads < inner.max_starters {
-            self.shared.add_thread(&mut inner)?;
+        if waiting >= inner.asleep
+            && inner.threads < inner.max_starters
+            && let Err(none) = self.shared.add_thread(&mut inner)
+            && inner.threads == 0
+        {
+            return Err(none);
         }
         inner.reserved += 1;
         if stage == Stage::Starts {
             inner.reserved_starts += 1;
         }
-        let number = inner.next_number;
-        inner.next_number += 1;
         Ok(QueueTicket {
             shared: Arc::clone(&self.shared),
             stage,
-            number,
             committed: false,
         })
     }
 
-    /// The call of the job numbered `number` is stopped. If the job still waits, a thread takes
-    /// it now, though every place is held, so the call is answered at once.
-    pub fn stopped(&self, number: u64) {
+    /// Some calls were stopped. The jobs of theirs that wait run now, though every place is held,
+    /// so each call is answered at once.
+    pub fn calls_were_stopped(&self) {
         let Ok(mut inner) = self.lock() else {
             return;
         };
-        if let Some(job) = inner.take(number) {
-            inner.stopped.push_back(job);
-            self.shared.see_to_the_queue(&mut inner);
-        }
+        inner.part_the_stopped();
+        self.shared.see_to_the_queue(&mut inner);
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, PoolInner>, &'static str> {
@@ -324,7 +349,8 @@ impl WorkerPool {
     }
 }
 
-/// Run jobs until the pool shuts down.
+/// Run jobs until the pool shuts down, or until none waits and there are more threads than calls
+/// that start may use.
 fn work(shared: &Arc<Shared>) {
     crate::panics::keep_for_errors();
     let Ok(mut inner) = shared.inner.lock() else {
@@ -332,8 +358,14 @@ fn work(shared: &Arc<Shared>) {
     };
     loop {
         let now = Instant::now();
-        if let Some(job) = inner.next_job(now) {
-            let number = inner.places.begin(now);
+        if let Some(taken) = inner.next_job(now) {
+            let (job, place) = match taken {
+                Taken::InAPlace(job) => (job, Some(inner.places.begin(now))),
+                Taken::Ending(job) => {
+                    inner.ending += 1;
+                    (job, None)
+                }
+            };
             shared.see_to_the_queue(&mut inner);
             drop(inner);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.run));
@@ -341,16 +373,20 @@ fn work(shared: &Arc<Shared>) {
                 return;
             };
             inner = again;
-            inner.places.end(number);
+            match place {
+                Some(number) => inner.places.end(number),
+                None => inner.ending -= 1,
+            }
             continue;
         }
-        if inner.shutting_down {
+        let wake_at = match inner.watched {
+            true => None,
+            false => inner.next_left(now),
+        };
+        if inner.shutting_down || (wake_at.is_none() && inner.threads > inner.most) {
             inner.threads -= 1;
             return;
         }
-        let wake_at = (inner.queued() > 0 && !inner.watched)
-            .then(|| inner.next_left(now))
-            .flatten();
         inner.asleep += 1;
         let woken = match wake_at {
             Some(at) => {
@@ -407,7 +443,7 @@ mod tests {
         let (warm_tx, warm_rx) = mpsc::channel();
         pool.reserve(Stage::Starts)
             .unwrap()
-            .submit(move || warm_tx.send(()).unwrap());
+            .submit(CancelHandle::new(), move || warm_tx.send(()).unwrap());
         warm_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         wait_idle(&pool, 1);
 
@@ -419,16 +455,19 @@ mod tests {
         let mut tickets = tickets.into_iter();
         for _ in 0..2 {
             let rx = Arc::clone(&release_rx);
-            tickets.next().unwrap().submit(move || {
-                // A long job: it holds its worker until the test lets it go.
-                let _ = rx.lock().unwrap().recv_timeout(Duration::from_secs(60));
-            });
+            tickets
+                .next()
+                .unwrap()
+                .submit(CancelHandle::new(), move || {
+                    // A long job: it holds its worker until the test lets it go.
+                    let _ = rx.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                });
         }
         let (short_tx, short_rx) = mpsc::channel();
         tickets
             .next()
             .unwrap()
-            .submit(move || short_tx.send(()).unwrap());
+            .submit(CancelHandle::new(), move || short_tx.send(()).unwrap());
         let ended = short_rx.recv_timeout(Duration::from_secs(20));
         drop(release_tx);
         pool.shutdown();
@@ -442,23 +481,28 @@ mod tests {
         pool
     }
 
+    /// What a held job waits on.
+    type Held = Arc<Mutex<mpsc::Receiver<()>>>;
+
     /// Start `n` jobs on `pool` that run until the sender given is dropped, and wait until each
     /// has begun.
-    fn hold(pool: &WorkerPool, n: usize) -> mpsc::Sender<()> {
+    fn hold(pool: &WorkerPool, n: usize) -> (mpsc::Sender<()>, Held) {
         let (release, held) = mpsc::channel::<()>();
         let held = Arc::new(Mutex::new(held));
         let (began_tx, began_rx) = mpsc::channel();
         for _ in 0..n {
             let (held, began) = (Arc::clone(&held), began_tx.clone());
-            pool.reserve(Stage::Starts).unwrap().submit(move || {
-                began.send(()).unwrap();
-                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
-            });
+            pool.reserve(Stage::Starts)
+                .unwrap()
+                .submit(CancelHandle::new(), move || {
+                    began.send(()).unwrap();
+                    let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                });
         }
         for _ in 0..n {
             began_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         }
-        release
+        (release, held)
     }
 
     /// Jobs that run for long leave their places to those that wait, so a short one ends beside
@@ -470,7 +514,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         pool.reserve(Stage::Starts)
             .unwrap()
-            .submit(move || tx.send(()).unwrap());
+            .submit(CancelHandle::new(), move || tx.send(()).unwrap());
         let ended = rx.recv_timeout(Duration::from_secs(20));
         drop(release);
         pool.shutdown();
@@ -485,7 +529,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         pool.reserve(Stage::Starts)
             .unwrap()
-            .submit(move || tx.send(()).unwrap());
+            .submit(CancelHandle::new(), move || tx.send(()).unwrap());
         assert!(
             rx.recv_timeout(4 * Places::LONG).is_err(),
             "a fifth job ran"
@@ -503,19 +547,21 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         for _ in 0..40 {
             let (at_once, most, tx) = (Arc::clone(&at_once), Arc::clone(&most), tx.clone());
-            pool.reserve(Stage::Starts).unwrap().submit(move || {
-                let began = Instant::now();
-                let now = {
-                    let mut at_once = at_once.lock().unwrap();
-                    *at_once += 1;
-                    *at_once
-                };
-                thread::sleep(Duration::from_millis(2));
-                *at_once.lock().unwrap() -= 1;
-                let mut most = most.lock().unwrap();
-                *most = now.max(*most);
-                tx.send(began.elapsed()).unwrap();
-            });
+            pool.reserve(Stage::Starts)
+                .unwrap()
+                .submit(CancelHandle::new(), move || {
+                    let began = Instant::now();
+                    let now = {
+                        let mut at_once = at_once.lock().unwrap();
+                        *at_once += 1;
+                        *at_once
+                    };
+                    thread::sleep(Duration::from_millis(2));
+                    *at_once.lock().unwrap() -= 1;
+                    let mut most = most.lock().unwrap();
+                    *most = now.max(*most);
+                    tx.send(began.elapsed()).unwrap();
+                });
         }
         let took = (0..40).map(|_| rx.recv_timeout(Duration::from_secs(30)).unwrap());
         // A machine too busy to run them may hold one up for long, and it leaves its place then.
@@ -525,37 +571,113 @@ mod tests {
         assert!(slow || most == 2, "{most} short jobs ran at once");
     }
 
-    /// The job of a call stopped as it waits runs at once, though every place is held, and those
-    /// before it still wait.
+    /// A call under way waits for a place alone, however many long programs run. Its time limit
+    /// runs, and theirs may be longer.
+    #[test]
+    fn a_call_under_way_goes_on_beside_any_number_of_long_ones() {
+        let pool = pool_with(2, 16);
+        let release = hold(&pool, 2);
+        let (tx, rx) = mpsc::channel();
+        for stage in [Stage::Starts, Stage::GoesOn, Stage::GoesOn] {
+            let (tx, held) = (tx.clone(), Arc::clone(&release.1));
+            pool.reserve(stage)
+                .unwrap()
+                .submit(CancelHandle::new(), move || {
+                    tx.send(stage).unwrap();
+                    let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                });
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(20)),
+                Ok(Stage::GoesOn),
+                "a call under way waited behind the long ones"
+            );
+        }
+        assert!(
+            rx.recv_timeout(4 * Places::LONG).is_err(),
+            "a third call started"
+        );
+        drop(release);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(Stage::Starts));
+        // The threads that ran beside the rest end once no job waits.
+        let start = Instant::now();
+        while pool.lock().unwrap().threads > 2 {
+            assert!(start.elapsed() < Duration::from_secs(30), "a thread stayed");
+            thread::sleep(Duration::from_millis(5));
+        }
+        pool.shutdown();
+    }
+
+    /// The job of a stopped call runs at once, though every place is held, whether the call was
+    /// stopped as the job waited or before it was queued. Those before it still wait.
     #[test]
     fn a_stopped_calls_job_waits_for_no_place() {
         let pool = pool_with(2, 16);
         let release = hold(&pool, 2);
         let (tx, rx) = mpsc::channel();
-        let numbers: Vec<u64> = ["first", "second", "third"]
-            .into_iter()
-            .map(|name| {
-                let (ticket, tx) = (pool.reserve(Stage::Starts).unwrap(), tx.clone());
-                let number = ticket.number();
-                ticket.submit(move || tx.send(name).unwrap());
-                number
-            })
-            .collect();
-        pool.stopped(numbers[1]);
+        let queue = |name: &'static str, cancel: &CancelHandle| {
+            let tx = tx.clone();
+            let ticket = pool.reserve(Stage::Starts).unwrap();
+            ticket.submit(cancel.clone(), move || tx.send(name).unwrap());
+        };
+        let goes_on = CancelHandle::new();
+        let stopped = CancelHandle::new();
+        queue("first", &goes_on);
+        queue("second", &stopped);
+        queue("third", &goes_on);
+        stopped.cancel();
+        pool.calls_were_stopped();
         assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok("second"));
+        queue("stopped before", &stopped);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(20)),
+            Ok("stopped before")
+        );
         assert!(
             rx.recv_timeout(2 * Places::LONG).is_err(),
             "one not stopped ran"
         );
-        // A job that ran, or that no one queued, is not there to be taken.
-        pool.stopped(numbers[1]);
-        pool.stopped(0);
         drop(release);
         let rest: Vec<_> = (0..2)
             .map(|_| rx.recv_timeout(Duration::from_secs(30)).unwrap())
             .collect();
         pool.shutdown();
         assert!(rest.contains(&"first") && rest.contains(&"third"));
+    }
+
+    /// Many calls stopped together end no more at once than there are places, and all end.
+    #[test]
+    fn many_stopped_calls_are_all_answered() {
+        let pool = pool_with(2, 64);
+        let release = hold(&pool, 2);
+        let (at_once, most) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)));
+        let (tx, rx) = mpsc::channel();
+        let stopped = CancelHandle::new();
+        for _ in 0..30 {
+            let (at_once, most, tx) = (Arc::clone(&at_once), Arc::clone(&most), tx.clone());
+            let ticket = pool.reserve(Stage::Starts).unwrap();
+            ticket.submit(stopped.clone(), move || {
+                let now = {
+                    let mut at_once = at_once.lock().unwrap();
+                    *at_once += 1;
+                    *at_once
+                };
+                thread::sleep(Duration::from_millis(2));
+                *at_once.lock().unwrap() -= 1;
+                let mut most = most.lock().unwrap();
+                *most = now.max(*most);
+                tx.send(()).unwrap();
+            });
+        }
+        stopped.cancel();
+        pool.calls_were_stopped();
+        for _ in 0..30 {
+            rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        drop(release);
+        pool.shutdown();
+        assert_eq!(*most.lock().unwrap(), 2);
     }
 
     /// Queue the jobs of `queued` while both workers of a pool are busy, and give the order one
@@ -567,17 +689,21 @@ mod tests {
         let (held_tx, held_rx) = mpsc::channel();
         for _ in 0..2 {
             let (rx, held) = (Arc::clone(&busy_rx), held_tx.clone());
-            pool.reserve(Stage::Starts).unwrap().submit(move || {
-                held.send(()).unwrap();
-                let _ = rx.lock().unwrap().recv_timeout(Duration::from_secs(60));
-            });
+            pool.reserve(Stage::Starts)
+                .unwrap()
+                .submit(CancelHandle::new(), move || {
+                    held.send(()).unwrap();
+                    let _ = rx.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                });
             held_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         }
         let order = Arc::new(Mutex::new(Vec::new()));
         for &(stage, name) in queued {
             let order = Arc::clone(&order);
             let ticket = pool.reserve(stage).unwrap();
-            ticket.submit(move || order.lock().unwrap().push(name));
+            ticket.submit(CancelHandle::new(), move || {
+                order.lock().unwrap().push(name)
+            });
         }
         assert!(pool.reserve(refused).is_err());
         // One worker alone takes what waits, so the order is the queue's.

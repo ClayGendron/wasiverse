@@ -475,6 +475,9 @@ impl Wasiverse {
         let python_judge = python.judge(&opts.grants);
         let engine = self.engine_for(&opts.determinism)?;
         let mut started = Started::new(opts, guest_args)?;
+        if started.is_cancelled() {
+            return Ok(started.into_cancelled_run());
+        }
         let judge = self.judge(python_judge, started.scratch.as_ref());
         let prepared = program::prepare_run_judged(
             engine,
@@ -537,6 +540,9 @@ impl Wasiverse {
         let mut started = Started::new(opts, argv)?;
         started.cfg.entrypoint = entrypoint;
         let links_door = links_door || started.cfg.host_door_enabled;
+        if started.is_cancelled() {
+            return Ok(started.into_cancelled_run());
+        }
         let pre = engine
             .prepare_arbitrary_wasm(wasm, links_door, Some(&limits))
             .map_err(Error::from_core)?;
@@ -652,6 +658,19 @@ fn with_snapshot_deadline(mut opts: SessionOptions) -> SessionOptions {
 }
 
 impl Started {
+    /// Whether the caller cancelled the run already. Nothing is compiled for it then: nothing
+    /// stops a compile once it starts, and the caller waits for no result of the program's.
+    fn is_cancelled(&self) -> bool {
+        self.setup
+            .cancel
+            .as_ref()
+            .is_some_and(crate::CancelHandle::is_cancelled)
+    }
+
+    fn into_cancelled_run(self) -> Run {
+        Run::never_started(self.setup, self.callbacks, self.scratch)
+    }
+
     fn into_run(
         mut self,
         engine: &SandboxEngine,

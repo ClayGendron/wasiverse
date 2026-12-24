@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { Worker } from "node:worker_threads";
 
 import apiDefault, {
   Wasiverse, Session, Snapshot, Completed, Display, MemorySource, Mount, Tool, ToolError, ToolDenied,
@@ -192,6 +193,89 @@ testCase("a_signal_ends_a_call_that_waits_to_start", async () => {
     session.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Start as many runs that spin as may start at once, and wait until they hold every thread that
+// starts calls. `still` says how many spin still, and `end` stops them.
+async function everyThreadHeld(wv) {
+  const all = new AbortController();
+  const count = 2 * PLACES;
+  let ended = 0;
+  const spinning = Array.from({ length: count }, () =>
+    wv.runWasmAsync(loadWasm("spin_infinite"), ["prog"], { timeoutMs: 30000, signal: all.signal })
+      .finally(() => { ended += 1; }));
+  await new Promise((r) => setTimeout(r, 500));
+  return { count, still: () => count - ended, end: () => { all.abort(); return Promise.all(spinning); } };
+}
+
+// A program that began and then slept goes on when it wakes, whatever holds the threads that
+// start calls: it stops at its own time limit, and at its signal.
+testCase("a_program_that_wakes_goes_on_beside_any_number_of_long_ones", async () => {
+  const wv = freshFront();
+  const sleeper = loadWasm("sleep_10s");
+  const stop = new AbortController();
+  const asleep = [
+    wv.runWasmAsync(sleeper, ["s"], { timeoutMs: 1500 }),
+    wv.runWasmAsync(sleeper, ["s"], { signal: stop.signal }),
+  ];
+  await new Promise((r) => setTimeout(r, 200));
+  const held = await everyThreadHeld(wv);
+  setTimeout(() => stop.abort(), 1500);
+  const stopped = (await Promise.all(asleep)).map((done) => done.stopped);
+  const still = held.still();
+  await held.end();
+  assert.deepEqual([stopped, still], [["timeout", "cancelled"], held.count]);
+});
+
+// The end of a worker thread waits for its own calls to stop, and not for those of other threads.
+testCase("a_worker_thread_ends_beside_long_runs_of_another", async () => {
+  const wv = freshFront();
+  const held = await everyThreadHeld(wv);
+  const worker = new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    import(workerData.index).then(({ runWasmAsync }) => {
+      runWasmAsync(Buffer.from(workerData.wasm), ["prog"]);
+      parentPort.postMessage("it waits");
+    });`, { eval: true, workerData: { index: JSON.parse(INDEX_URL), wasm: loadWasm("exit_code") } });
+  await new Promise((resolve, reject) => { worker.once("message", resolve); worker.once("error", reject); });
+  const started = performance.now();
+  await worker.terminate();
+  const took = performance.now() - started;
+  const still = held.still();
+  await held.end();
+  assert.equal(still, held.count);
+  assert.ok(took < 2500, `the end took ${took} ms`);
+});
+
+// A turn that waits for a thread has not begun, so its time limit does not run yet.
+testCase("a_turns_time_limit_does_not_count_its_wait", async () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const session = wv.openSession("toy");
+  try {
+    const held = await everyThreadHeld(wv);
+    const turn = session.runAsync("n", { timeoutMs: 1000 });
+    await new Promise((r) => setTimeout(r, 1500));
+    await held.end();
+    assert.equal((await turn).stopped, null);
+    assert.equal(session.endedReason, null);
+  } finally {
+    session.close();
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
+// Nothing stops a compile once it starts, so none starts for a call that was cancelled before.
+testCase("a_call_cancelled_before_it_starts_compiles_nothing", async () => {
+  const wv = freshFront();
+  // A section of its own makes the file one that no other test compiled.
+  const mark = crypto.randomBytes(16);
+  const wasm = Buffer.concat([loadWasm("exit_code"), Buffer.from([0, 18, 1, 0x6d]), mark]);
+  const before = stats().compiled;
+  const done = await wv.runWasmAsync(wasm, ["prog"], { signal: AbortSignal.abort() });
+  assert.deepEqual([done.stopped, done.exitCode, stats().compiled - before], ["cancelled", null, 0]);
+  assert.equal((await wv.runWasmAsync(wasm, ["prog"])).exitCode, 42);
+  assert.equal(stats().compiled - before, 1);
 });
 
 testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {

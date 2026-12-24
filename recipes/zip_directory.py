@@ -422,23 +422,25 @@ stock_init = zipimport.zipimporter.__init__
 stock_get_data = zipimport.zipimporter.get_data
 stock_exec_module = zipimport.zipimporter.exec_module
 
-# A module's code, by its archive and its place there: (its path, the member's name and entry in the
-# archive's dict, the code). `_kept` holds the one `_get_filename` read last, until `_get_code`
-# takes it, so two calls of that give two code objects, as before. `_ready` holds the snapshot's.
+# A module's code by its archive and its place there, as `_read` gives it. `_kept` holds the one
+# `_get_filename` read last, with the archive's dict it was found in, until `_get_code` takes it, so
+# two calls of that give two code objects, as before. An archive read again has another dict, and
+# the code is then read again too. `_ready` holds the snapshot's.
 _kept = {}
 _ready = {}
 
 
 def _read(self, fullname):
-    """Read a module's code, for `_kept` or `_ready`. It is None when the module is source."""
+    """Read a module's code for `_kept` or `_ready`: its path, the member's name and its entry in
+    the archive's dict, and the code, which is None when the module is source."""
     code, _, path = zipimport._get_module_code(self, fullname, compile_source=False)
     member = path[len(self.archive) + 1 :]
     return path, member, self._get_files().get(member), code
 
 
-def _held(self, place, codes):
-    """What `codes` holds for a place, if the archive still lists the member as it did."""
-    held = codes.get(place)
+def _made_ready(self, place):
+    """What the snapshot holds for a place, if the archive still lists the member as it did."""
+    held = _ready.get(place)
     return held if held is not None and self._get_files().get(held[1]) == held[2] else None
 
 
@@ -446,19 +448,21 @@ def _get_filename(self, fullname):
     """zipimporter's `get_filename`. A module whose bytecode does not load comes from another
     member, so it reads the code to know the file, and an import asks for that code next."""
     place = self.archive, zipimport._get_module_path(self, fullname)
-    held = _held(self, place, _ready)
+    held = _made_ready(self, place)
     if held is None:
         _kept.clear()
         held = _read(self, fullname)
         if held[3] is not None:
-            _kept[place] = held
+            _kept[place] = self._get_files(), held
     return held[0]
 
 
 def _get_code(self, fullname):
     """zipimporter's `get_code`, from what is held for the module."""
     place = self.archive, zipimport._get_module_path(self, fullname)
-    held = _held(self, place, _ready) or _held(self, place, _kept)
+    held = _made_ready(self, place)
+    if held is None and place in _kept and _kept[place][0] is self._get_files():
+        held = _kept[place][1]
     _kept.clear()
     return held[3] if held is not None else zipimport._get_module_code(self, fullname)[0]
 

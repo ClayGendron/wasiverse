@@ -9,7 +9,7 @@ use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::first_writes::{KnownStart, Looks, StartOf};
 use crate::grants::ActiveGrantGuard;
-use crate::limiter::WasiverseLimiter;
+use crate::limiter::{Refused, WasiverseLimiter};
 use crate::snapshot_memory::{SnapshotMemory, pools};
 use std::future::Future;
 use std::pin::Pin;
@@ -22,7 +22,7 @@ use wasiverse_wasi_p1::{
     FileRecord, FsError, FsReply, FsRequest, OutputStream, WasiConfig, WasiExit, WasiHostAccess,
     WasiHostReply, WasiHostRequest, WasiState,
 };
-use wasmtime::{Engine, Instance, InstancePre, Module, Store, Trap, UpdateDeadline};
+use wasmtime::{Engine, Instance, InstancePre, Store, Trap, UpdateDeadline};
 
 /// Internal fuel budget used exclusively for non-turn host-managed shutdown/checkpoint hooks
 /// when no explicit guest fuel limit is configured.
@@ -251,6 +251,24 @@ pub struct RunOutput {
     pub fuel_used: Option<u64>,
     pub peak_memory_bytes: usize,
     pub file_record: FileRecord,
+}
+
+impl RunOutput {
+    /// The output of a run that was cancelled before it started.
+    pub fn cancelled_before_it_started() -> Self {
+        Self {
+            termination: Termination::Cancelled,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            stdout_dropped_bytes: 0,
+            stderr_dropped_bytes: 0,
+            fuel_used: None,
+            peak_memory_bytes: 0,
+            file_record: FileRecord::default(),
+        }
+    }
 }
 
 /// Value returned by each `StepMachine::step` call.
@@ -611,6 +629,11 @@ pub(crate) fn arm_store_epoch(store: &mut Store<StoreState>, deadline: Option<Du
         WasiHostAccess::check_interrupted(store.data())?;
         Ok(UpdateDeadline::Continue(1))
     });
+    // A cancel before now moved the clock before the deadline was set by it, so the first look at
+    // the clock is made to call back. One from now on moves the clock past the deadline.
+    if store.data().cancelled.load(Ordering::Acquire) {
+        store.set_epoch_deadline(0);
+    }
 }
 
 /// Configure store fuel and `fuel_async_yield_interval` cleanly for guest execution.
@@ -655,10 +678,7 @@ pub(crate) fn start_memory(
     }
     let mut writes = known.writes;
     if let Some(image) = image {
-        let starts_as = known
-            .is_start_free
-            .then(|| instance.module(&*store).clone());
-        let shared = restore_memory_image(store, instance, &image, memory_limit, starts_as)?;
+        let shared = restore_memory_image(store, instance, &image, memory_limit, known.starts_as)?;
         writes = shared.then(|| image.writes());
         crate::process::process()
             .stats
@@ -715,7 +735,7 @@ fn restore_memory_image(
     instance: &Instance,
     image: &SnapshotMemory,
     memory_limit: Option<usize>,
-    starts_as: Option<Module>,
+    starts_as: Option<u64>,
 ) -> Result<bool, CoreError> {
     if !image.len().is_multiple_of(65536) {
         return Err(CoreError::SnapshotMismatch(format!(
@@ -885,7 +905,7 @@ async fn flush_dirty_host_handles(store: &mut Store<StoreState>, ending: Ending)
 /// Classify a Wasmtime execution error into a `Termination` and optional `fuel_used`.
 pub(crate) fn classify_error(
     err: &wasmtime::Error,
-    memory_limit_hit: bool,
+    refused: Refused,
     fuel_used: u64,
 ) -> (Termination, Option<u64>) {
     if let Some(exit) = err.downcast_ref::<WasiExit>() {
@@ -907,9 +927,13 @@ pub(crate) fn classify_error(
             Trap::Interrupt => return (Termination::Deadline, None),
             Trap::StackOverflow => Termination::Trap("stack overflow".to_string()),
             Trap::IntegerDivisionByZero => Termination::Trap("integer divide by zero".to_string()),
-            // One that reaches outside its memory was, most likely, refused that memory.
-            _ if memory_limit_hit => Termination::MemoryLimitExceeded,
-            Trap::MemoryOutOfBounds => Termination::Trap("out of bounds memory access".to_string()),
+            // One that reaches outside its memory was, most likely, refused that memory. But one
+            // that was granted more since, or that its own maximum refused, has another fault, and
+            // a higher limit would not help it.
+            Trap::MemoryOutOfBounds if !refused.last => {
+                Termination::Trap("out of bounds memory access".to_string())
+            }
+            _ if refused.any => Termination::MemoryLimitExceeded,
             Trap::UnreachableCodeReached => {
                 Termination::Trap("wasm `unreachable` instruction executed".to_string())
             }
@@ -924,7 +948,7 @@ pub(crate) fn classify_error(
     if full.contains("thrown Wasm exception") {
         return (Termination::UncaughtException, Some(fuel_used));
     }
-    if memory_limit_hit
+    if refused.any
         || full.contains("failed to grow memory")
         || full.contains("memory minimum size")
         || full.contains("cannot allocate memory")
@@ -935,8 +959,23 @@ pub(crate) fn classify_error(
     (Termination::Trap(first), Some(fuel_used))
 }
 
+/// The error of an instance that could not be made for want of something the process has only so
+/// many of, which is no fault of the program's: a place in the pool, or an open file.
+pub(crate) fn has_no_room(err: &wasmtime::Error) -> Option<CoreError> {
+    let is_out_of_files = |cause: &(dyn std::error::Error + 'static)| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(crate::platform::is_out_of_files)
+    };
+    if err.chain().any(is_out_of_files) {
+        let what = "the program's memory could not be made";
+        return Some(CoreError::Io(crate::platform::out_of_files(what)));
+    }
+    is_pool_exhausted_error(err).then_some(CoreError::PoolExhausted)
+}
+
 /// Check whether an instantiation error reflects pooling allocator exhaustion.
-pub(crate) fn is_pool_exhausted_error(err: &wasmtime::Error) -> bool {
+fn is_pool_exhausted_error(err: &wasmtime::Error) -> bool {
     #[cfg(feature = "pooling")]
     if err
         .downcast_ref::<wasmtime::PoolConcurrencyLimitError>()
@@ -1071,7 +1110,7 @@ impl StepMachine {
             // identical across CoW (Linux) and non-CoW (macOS/Windows) platforms. Any module with
             // a `start` section (or unknown provenance, fail-closed) pays directly from guest fuel
             // and yields every `fuel_slice` instructions during instantiation.
-            let pre_budget = if known.is_start_free {
+            let pre_budget = if known.starts_as.is_some() {
                 store
                     .set_fuel(SETUP_FUEL_BUDGET)
                     .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
@@ -1082,8 +1121,8 @@ impl StepMachine {
             let instance = match pre.instantiate_async(&mut store).await {
                 Ok(inst) => inst,
                 Err(e) => {
-                    if is_pool_exhausted_error(&e) {
-                        return Err(CoreError::PoolExhausted);
+                    if let Some(refused) = has_no_room(&e) {
+                        return Err(refused);
                     }
                     let used = if let Some(b) = pre_budget {
                         let rem = store.get_fuel().unwrap_or(0);
@@ -1092,8 +1131,8 @@ impl StepMachine {
                     } else {
                         0
                     };
-                    let mem_hit = store.data().limiter.memory_limit_hit();
-                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let growth = store.data().limiter.refused();
+                    let (term, fuel_opt) = classify_error(&e, growth, used);
                     end_open_files(&mut store, Ending::Stopped).await;
                     return Ok(run_output(&mut store, term, fuel_opt));
                 }
@@ -1152,8 +1191,8 @@ impl StepMachine {
                         end_open_files(&mut store, Ending::Stopped).await;
                         return Err(err.downcast::<CoreError>().unwrap());
                     }
-                    let mem_hit = store.data().limiter.memory_limit_hit();
-                    classify_error(&err, mem_hit, used)
+                    let growth = store.data().limiter.refused();
+                    classify_error(&err, growth, used)
                 }
             };
             let ending = match termination {

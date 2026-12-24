@@ -1,5 +1,5 @@
-"""Python's `sqlite3` reads a database it may not write, and sorts more than its cache holds with
-no folder to write in, as the `sqlite3` program does.
+"""Python's `sqlite3` reads a database it may not write. It sorts more than its cache holds in a
+file where it has a folder to write one in, and in memory where it has none.
 """
 
 from __future__ import annotations
@@ -27,6 +27,9 @@ for name in ("/d/sales.db", "file:/d/sales.db?mode=ro"):
             print(e)
     db.close()
 """
+
+
+READ_ALL = "sqlite3.connect('/d/sales.db').execute('select count(*) from t').fetchall()"
 
 
 def sales(folder: Path) -> Path:
@@ -84,3 +87,40 @@ got = [a for a, _ in db.execute("select a, b from t order by a")]
 print(len(got), got == sorted(got))
 """
     assert printed(wasiverse.run("python", ["-c", code])) == "100000 True\n"
+
+
+def test_a_database_in_wal_mode_opens_once_its_mode_is_changed(
+    tmp_path: Path, artifacts_ready: Path
+) -> None:
+    db = sqlite3.connect(sales(tmp_path))
+    code = f"import sqlite3; print({READ_ALL})"
+    for mode, writable in [("wal", False), ("wal", True), ("delete", False)]:
+        db.execute(f"pragma journal_mode={mode}")
+        db.commit()
+        grant = wasiverse.Grant(tmp_path, "/d", writable=writable)
+        done = wasiverse.run("python", ["-c", code], grants=[grant])
+        if mode == "wal":
+            assert done.stderr.endswith(b"OperationalError: unable to open database file\n"), done
+        else:
+            assert printed(done) == f"[({ROWS},)]\n"
+    db.close()
+
+
+LARGE_SORT = """
+import sqlite3
+db = sqlite3.connect(":memory:")
+rows = db.execute(
+    "with recursive n(i) as (select 1 union all select i + 1 from n where i < 200000)"
+    " select i * 7919 % 200003 as a, hex(zeroblob(100)) from n order by a"
+)
+got = [a for a, _ in rows]
+print(len(got), got == sorted(got))
+"""
+
+
+def test_a_large_sort_goes_to_a_file_where_there_is_a_folder_for_one(artifacts_ready: Path) -> None:
+    """Forty megabytes are sorted. In a file they leave the memory to the program, as they do in
+    CPython, so a run whose memory limit is lower than the sort is large still ends well."""
+    held, filed = (wasiverse.run("python", ["-c", LARGE_SORT], root=r) for r in (False, True))
+    assert printed(held) == printed(filed) == "200000 True\n"
+    assert filed.peak_memory_bytes < held.peak_memory_bytes - (30 << 20), (held, filed)

@@ -56,7 +56,8 @@ pub struct PoolConfig {
     pub max_core_instance_size: usize,
     /// Guaranteed dense copy-on-write initial memory image size.
     pub memory_guaranteed_dense_image_size: u64,
-    /// Resident linear memory bytes kept warm on Linux between pooled runs.
+    /// Resident linear memory bytes that each of the pool's memories keeps warm on Linux between
+    /// runs. The pool has eight memories for each instance.
     pub linear_memory_keep_resident: usize,
     /// Guest Wasm call-stack ceiling (must be strictly less than `async_stack_size`).
     pub max_wasm_stack: usize,
@@ -77,7 +78,7 @@ impl Default for PoolConfig {
             table_elements: DEFAULT_TABLE_ELEMENTS,
             max_core_instance_size: DEFAULT_MAX_CORE_INSTANCE_SIZE,
             memory_guaranteed_dense_image_size: DEFAULT_DENSE_IMAGE_SIZE,
-            linear_memory_keep_resident: 4 * 1024 * 1024,
+            linear_memory_keep_resident: 1024 * 1024,
             max_wasm_stack: DEFAULT_MAX_WASM_STACK,
             async_stack_size: DEFAULT_ASYNC_STACK_SIZE,
             canonicalize_nans: false,

@@ -12,7 +12,7 @@ use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, PoolConfig, RunConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
-use wasiverse_core::error::CoreError;
+use wasiverse_core::error::{CoreError, Termination};
 use wasiverse_core::expiry::Expiry;
 use wasiverse_core::session::{
     Closing, Expired, SessionEnd, SessionMachine, SessionPhase, SharedMachine, ShutdownOutcome,
@@ -120,6 +120,30 @@ fn a_run_lets_go_of_its_image_once_it_has_started() {
         "the call sends a byte of the image"
     );
     assert_eq!(Arc::strong_count(&image), 1);
+}
+
+/// A caller may be late to step a turn it started, as one that waits for a thread is. The turn's
+/// time limit runs from its first step.
+#[test]
+fn a_turns_time_limit_runs_from_its_first_step() {
+    let ticker = EpochTicker::manual();
+    let sandbox = engine_with(PoolConfig::on_demand(), ticker.clone());
+    let mut m = open(&sandbox, None, None);
+    let limit = Duration::from_secs(1);
+    let config = TurnConfig {
+        deadline: Some(limit),
+        ..turn("i")
+    };
+    let mut stepper = m.start_turn_step(config).unwrap();
+    ticker.advance(2 * ticker.ticks_for_duration(limit));
+    let finished = loop {
+        if let TurnStep::Done(finished) = stepper.step(None).unwrap() {
+            break finished;
+        }
+    };
+    let (out, _) = m.return_turn(finished);
+    assert_eq!(out.termination, Termination::Exited(0));
+    assert_eq!(m.ended(), None);
 }
 
 // ---- idle time, lifetime, and the timer's queue ----

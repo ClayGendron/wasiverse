@@ -24,10 +24,11 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use wasiverse_core::error::CoreError;
 use wasiverse_core::grants::PrivateRoots;
 use wasiverse_core::platform::{
-    OwnPrivateDir, create_held_lock, create_private_dir, lock_mark, remove_empty_dir,
-    take_free_lock,
+    OwnPrivateDir, create_held_lock, create_private_dir, is_out_of_files, lock_mark, out_of_files,
+    remove_empty_dir, take_free_lock,
 };
 
 /// The start of every private root's folder name.
@@ -82,7 +83,7 @@ impl Scratch {
     /// there.
     pub(crate) fn new() -> Result<Self, Error> {
         let temp = Self::place(None).folder;
-        let mark = lock_mark(&temp);
+        let mark = lock_mark(&temp).map_err(|_| no_file_free())?;
         let scratch = Self::new_in(&temp, mark.as_deref())?;
         if let Some(mark) = &mark {
             sweep_at_most_so_often(&temp, mark, &FOUND_NONE_AT, milliseconds_now());
@@ -104,8 +105,15 @@ impl Scratch {
             }
         };
         // A root whose lock cannot be taken is still made. It has no lock file, so no sweep
-        // ever removes it.
-        let lock = mark.and_then(|mark| make_lock(&folder, mark));
+        // ever removes it. But one made while no file is free could not be removed at its end
+        // either, and the program it is for could not start.
+        let lock = match mark.map(|mark| make_lock(&folder, mark)) {
+            Some(Err(e)) if is_out_of_files(&e) => {
+                let _ = remove_empty_dir(&folder);
+                return Err(no_file_free());
+            }
+            lock => lock.and_then(Result::ok),
+        };
         let scratch = Self {
             path: folder.join(ROOT),
             folder,
@@ -121,18 +129,22 @@ impl Scratch {
     }
 }
 
+fn no_file_free() -> Error {
+    Error::from_core(CoreError::Io(out_of_files("making a private root failed")))
+}
+
 /// Make the lock file in `folder`, lock it, and only then give it its name, so that no sweep
-/// ever finds a `lock` that is free while its maker is still at work. `None` when any step
-/// fails, and then no lock file is left.
-fn make_lock(folder: &Path, mark: &str) -> Option<File> {
+/// ever finds a `lock` that is free while its maker is still at work. No lock file is left when any
+/// step fails.
+fn make_lock(folder: &Path, mark: &str) -> std::io::Result<File> {
     let made = folder.join(NEW_LOCK);
-    let lock = create_held_lock(&made, mark).ok()?;
-    if std::fs::rename(&made, folder.join(LOCK)).is_err() {
+    let lock = create_held_lock(&made, mark)?;
+    if let Err(e) = std::fs::rename(&made, folder.join(LOCK)) {
         drop(lock);
         let _ = std::fs::remove_file(&made);
-        return None;
+        return Err(e);
     }
-    Some(lock)
+    Ok(lock)
 }
 
 /// A folder name no other run is using: the process, 64 random bits from a freshly keyed hasher,
@@ -197,25 +209,25 @@ fn sweep_at_most_so_often(temp: &Path, mark: &str, found_none_at: &AtomicU64, no
         return 0;
     }
     let claimed = sweep(temp, mark);
-    let none_at = if claimed == 0 { now } else { 0 };
+    let none_at = if claimed == Some(0) { now } else { 0 };
     found_none_at.store(none_at, Ordering::Relaxed);
-    claimed
+    claimed.unwrap_or(0)
 }
 
 /// Claim some of the private roots in `temp` that no process uses any more, and hand them to a
 /// thread of their own to remove, so that the caller does not wait on trees of any size.
-/// Returns how many were claimed. A root is claimed only when its folder has a private root's
+/// Returns how many were claimed, and nothing when it did not look. A root is claimed only when its folder has a private root's
 /// name and is a real folder of this user's that no one else may open, and its lock file is a
 /// plain file of this user's, not a link, that carries `mark`, and whose lock can be taken.
 /// Anything else is left as it is, which is the safe side.
 ///
-/// One removal runs at a time in a process; a sweep while one runs claims nothing. The thread
+/// One removal runs at a time in a process, and a sweep while one runs does not look. The thread
 /// holds each claimed root's lock until that root is removed. When the process ends first, the
 /// thread ends with it, the locks are let go, and what is left, its lock file with it, is
 /// finished by a later sweep. A forked copy of the process has no such thread: the mark of a
 /// running removal names the process it runs in, so the copy can sweep for itself, and the
 /// locks its copied descriptors hold keep those roots claimed while the copy lives.
-fn sweep(temp: &Path, mark: &str) -> usize {
+fn sweep(temp: &Path, mark: &str) -> Option<usize> {
     let pid = std::process::id();
     let running = REMOVING_IN.load(Ordering::Acquire);
     if running == pid
@@ -223,11 +235,12 @@ fn sweep(temp: &Path, mark: &str) -> usize {
             .compare_exchange(running, pid, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
     {
-        return 0;
+        return None;
     }
     let claimed = claim_left(temp, mark);
-    let count = claimed.len();
-    let spawned = (count > 0)
+    let count = claimed.as_ref().map(Vec::len);
+    let claimed = claimed.unwrap_or_default();
+    let spawned = !claimed.is_empty()
         && std::thread::Builder::new()
             .name("wasiverse-sweep".to_string())
             .spawn(move || {
@@ -241,18 +254,17 @@ fn sweep(temp: &Path, mark: &str) -> usize {
             .is_ok();
     if !spawned {
         end_removal(pid);
-        return 0;
+        // Those a thread could not be started for are let go of, and are still there.
+        return count.filter(|count| *count == 0);
     }
     count
 }
 
 /// Claim at most [`SWEEP_REMOVES`] left roots among the first [`SWEEP_READS`] entries of `temp`,
 /// trying at most [`SWEEP_TRIES`] of them, in a random order so that roots still in use cannot
-/// hide the left ones behind them.
-fn claim_left(temp: &Path, mark: &str) -> Vec<Left> {
-    let Ok(entries) = std::fs::read_dir(temp) else {
-        return Vec::new();
-    };
+/// hide the left ones behind them. Nothing when `temp` cannot be read.
+fn claim_left(temp: &Path, mark: &str) -> Option<Vec<Left>> {
+    let entries = std::fs::read_dir(temp).ok()?;
     let mut names: Vec<String> = entries
         .take(SWEEP_READS)
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
@@ -260,12 +272,12 @@ fn claim_left(temp: &Path, mark: &str) -> Vec<Left> {
         .collect();
     let order = std::collections::hash_map::RandomState::new();
     names.sort_by_cached_key(|name| std::hash::BuildHasher::hash_one(&order, name));
-    names
+    let left = names
         .iter()
         .take(SWEEP_TRIES)
         .filter_map(|name| Left::claim(&temp.join(name), mark))
-        .take(SWEEP_REMOVES)
-        .collect()
+        .take(SWEEP_REMOVES);
+    Some(left.collect())
 }
 
 /// The process a removal thread runs in, or 0 when none runs. It is a plain number, not a lock,
@@ -342,7 +354,7 @@ mod tests {
     /// Sweep `temp`, and wait until the removal it started has ended. Returns how many roots it
     /// claimed.
     fn sweep(temp: &Path, mark: &str) -> usize {
-        let claimed = super::sweep(temp, mark);
+        let claimed = super::sweep(temp, mark).unwrap_or(0);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while super::REMOVING_IN.load(std::sync::atomic::Ordering::Acquire) != 0 {
             assert!(
@@ -445,6 +457,13 @@ mod tests {
         assert_eq!(sweep_at(6 * rest + 1), 0);
         left_root(temp.path());
         assert_eq!(sweep_at(2 * rest), 1);
+        // A sweep that did not look, since a removal was under way, found nothing out.
+        left_root(temp.path());
+        super::REMOVING_IN.store(std::process::id(), std::sync::atomic::Ordering::Release);
+        let now = 9 * rest;
+        let looked = super::sweep_at_most_so_often(temp.path(), MARK, &none_at, now);
+        super::end_removal(std::process::id());
+        assert_eq!((looked, sweep_at(now + 1)), (0, 1));
     }
 
     #[test]
@@ -595,7 +614,7 @@ mod tests {
         let second = super::sweep(temp.path(), MARK);
         hold(false);
         let after = sweep(temp.path(), MARK);
-        assert_eq!((claimed, whole, free, second), (1, true, false, 0));
+        assert_eq!((claimed, whole, free, second), (Some(1), true, false, None));
         assert_eq!(after, 0);
         assert!(!left.exists(), "the thread did not remove the root");
     }
@@ -700,8 +719,10 @@ mod tests {
     #[test]
     fn this_machine_marks_its_locks_with_its_boot() {
         let _serial = serial();
-        let mark = wasiverse_core::platform::lock_mark(&std::env::temp_dir());
-        assert!(mark.as_deref().is_some_and(|m| !m.is_empty()), "{mark:?}");
-        assert_eq!(mark, wasiverse_core::platform::lock_mark(Path::new("/")));
+        let mark =
+            |folder: &Path| wasiverse_core::platform::lock_mark(folder).expect("a free file");
+        let here = mark(&std::env::temp_dir());
+        assert!(here.as_deref().is_some_and(|m| !m.is_empty()), "{here:?}");
+        assert_eq!(here, mark(Path::new("/")));
     }
 }

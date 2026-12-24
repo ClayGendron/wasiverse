@@ -17,6 +17,7 @@ use wasiverse_core::SandboxEngine;
 use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig, SessionConfig};
 use wasiverse_core::error::CoreError;
 use wasiverse_core::grants::{ActiveGrantGuard, GrantJudgeContext};
+use wasiverse_core::platform::is_out_of_files;
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::StoreState;
 use wasiverse_core::wasm_limits::WasmLimits;
@@ -349,6 +350,7 @@ fn prepare_guest(
         .map_err(|e| match e {
             // The caller's own limit refused it, so it reads as a refusal of the caller's own file.
             CoreError::OverCompileLimit(_) => Error::from_core(e),
+            CoreError::Io(io) if is_out_of_files(&io) => Error::from_core(CoreError::Io(io)),
             e => failed(PrepareStep::Load(guest.path.clone()), e.to_string()),
         })?;
     let pre = engine
@@ -418,7 +420,7 @@ fn verified_guest(
             FileCheck::Remembered => store.open_checked(entry, file),
         }
         .map_err(|e| match e {
-            wasiverse_store::Error::Io(e) => Error::Io(e),
+            wasiverse_store::Error::Io(e) => Error::from_core(CoreError::Io(e)),
             e => failed(PrepareStep::Verify, &e.to_string()),
         })
     };

@@ -63,13 +63,14 @@ pub fn packages(store: &ArtifactStore, program: &str) -> Result<Vec<Package>, Er
         .ok_or_else(|| failed("the Python set has no standard-library zip".to_string()))?;
     // The zip is read through the handle its check read, so another file that takes its name
     // meanwhile is never listed.
-    let (stdlib, file) = store
-        .open_verified(entry, zip_file)
-        .map_err(|e| Error::Prepare {
+    let (stdlib, file) = store.open_verified(entry, zip_file).map_err(|e| match e {
+        wasiverse_store::Error::Io(e) => Error::from_core(wasiverse_core::error::CoreError::Io(e)),
+        e => Error::Prepare {
             program: LISTED.to_string(),
             step: crate::PrepareStep::Verify,
             reason: e.to_string(),
-        })?;
+        },
+    })?;
     let shown = stdlib.path.display();
     let mut zip =
         zip::ZipArchive::new(file).map_err(|e| failed(format!("{shown} cannot be read ({e})")))?;

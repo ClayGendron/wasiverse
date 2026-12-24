@@ -7,7 +7,7 @@ use std::io;
 use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use wasmtime::{Engine, Memory, Module, Store};
+use wasmtime::{Engine, Memory, Store};
 
 /// The most snapshots of one process whose starts share their memory. Each holds an open file, and
 /// a process may have few of those, which its own connections need. The starts of a snapshot past
@@ -45,7 +45,9 @@ enum Bytes {
 /// Where a snapshot's memory differs from the one its program starts with.
 #[derive(Debug)]
 struct Differs {
-    from: Module,
+    /// The number of the program's module. The module itself would keep its engine, and the
+    /// engine's pool, for as long as the snapshot is kept.
+    from: u64,
     at: Arc<[Range<usize>]>,
 }
 
@@ -55,7 +57,8 @@ const PIECE: usize = 4096;
 /// The file the starts of a snapshot map.
 #[derive(Debug)]
 enum MemoryFile {
-    /// Too many files were open when it was last to be made. The next start tries again.
+    /// Too many files were open when it was last to be made. The next start tries again. Once it
+    /// is made, the snapshot's own copy stays beside it, since others may be reading that.
     Wanted,
     /// A start is making the file. One that comes meanwhile copies.
     BeingMade,
@@ -182,8 +185,8 @@ impl SnapshotMemory {
     /// they are mapped.
     ///
     /// Nothing has run in `memory` yet. Its first `own` bytes are as the instance was made, and
-    /// what it grew by since holds zeros. `starts_as` is the instance's module when every instance
-    /// of it is made with the same memory, which one with a `start` section need not be.
+    /// what it grew by since holds zeros. `starts_as` is the number of the instance's module when
+    /// every instance of it is made with the same memory, which one with a `start` section need not be.
     ///
     /// After an error the store must not run the instance.
     #[allow(unsafe_code)]
@@ -192,7 +195,7 @@ impl SnapshotMemory {
         store: &mut Store<T>,
         memory: Memory,
         own: usize,
-        starts_as: Option<Module>,
+        starts_as: Option<u64>,
     ) -> io::Result<bool> {
         let pooled = pools(store.engine());
         let into = &mut memory.data_mut(store)[..self.len()];
@@ -220,12 +223,12 @@ impl SnapshotMemory {
         Ok(false)
     }
 
-    /// Make `into`, a new memory of `module`'s, this one. The first time each piece is compared,
+    /// Make `into`, a new memory of the module numbered `module`, this one. The first time each piece is compared,
     /// and those that differ are remembered.
-    fn copy_what_differs(&self, into: &mut [u8], own: usize, module: Module) {
+    fn copy_what_differs(&self, into: &mut [u8], own: usize, module: u64) {
         let known = || self.differs.lock().unwrap_or_else(PoisonError::into_inner);
         let at = (known().as_ref())
-            .filter(|differs| Module::same(&differs.from, &module))
+            .filter(|differs| differs.from == module)
             .map(|differs| Arc::clone(&differs.at));
         if let Some(at) = at {
             for piece in at.iter() {

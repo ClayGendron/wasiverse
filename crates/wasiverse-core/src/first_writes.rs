@@ -65,8 +65,9 @@ pub(crate) enum StartOf {
 /// What is known of a module as it starts.
 #[derive(Debug, Default)]
 pub(crate) struct KnownStart {
-    /// It is proven to have no `start` section, so nothing of it runs as an instance is made.
-    pub(crate) is_start_free: bool,
+    /// The module's own number, when it is proven to have no `start` section. Nothing of it runs
+    /// as an instance is made then, and every instance starts with the same memory.
+    pub(crate) starts_as: Option<u64>,
     pub(crate) writes: Option<Writes>,
 }
 

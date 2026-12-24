@@ -418,11 +418,11 @@ fn starts_copy_while_no_file_can_be_opened_and_share_after() {
     assert_eq!(mapped_and_held(), (2, 1));
 }
 
-/// Have the kernel refuse this thread, and no other, each mapping of `len` bytes at a set address
-/// with these `flags`.
+/// Have the kernel refuse this thread, and no other, each mapping of `len` bytes with one of these
+/// `flags`, with the error `with`.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn refuse_mappings(len: usize, flags: &[i32]) {
+fn refuse_mappings(len: usize, flags: &[i32], with: i32) {
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const SAME: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
     const GIVE: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
@@ -445,7 +445,7 @@ fn refuse_mappings(len: usize, flags: &[i32]) {
         GIVE,
         0,
         0,
-        libc::SECCOMP_RET_ERRNO | libc::ENOMEM.cast_unsigned(),
+        libc::SECCOMP_RET_ERRNO | with.cast_unsigned(),
     ));
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).unwrap(),
@@ -461,6 +461,49 @@ fn refuse_mappings(len: usize, flags: &[i32]) {
     assert!(set, "{}", std::io::Error::last_os_error());
 }
 
+/// Before Linux 6.7 the kernel refuses a shared mapping of a file that is sealed against writes,
+/// though it could only be read. The starts share the snapshot there too.
+#[cfg(target_os = "linux")]
+#[test]
+fn starts_share_a_snapshot_where_a_sealed_file_takes_no_shared_mapping() {
+    let _alone = alone();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let sandbox = engine(PoolConfig::on_demand());
+            refuse_mappings(LEN, &[libc::MAP_SHARED], libc::EPERM);
+            let snapshot = snapshot();
+            let mut runs = Vec::new();
+            for mapped in 2..5 {
+                let (run, sent) = started(&sandbox, Some(&snapshot));
+                assert_eq!(sent, [5, 6]);
+                runs.push(run);
+                assert_eq!(mapped_and_held(), (mapped, 1));
+            }
+        });
+    });
+}
+
+/// A snapshot that outlives its engine keeps nothing of it. A pool holds a tebibyte of addresses.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_snapshot_keeps_no_engine() {
+    let _alone = alone();
+    let addresses = || {
+        let pages = std::fs::read_to_string("/proc/self/statm").unwrap();
+        pages.split(' ').next().unwrap().parse::<usize>().unwrap() >> 18
+    };
+    let before = addresses();
+    let snapshot = snapshot();
+    let pooled = engine(PoolConfig::default());
+    for _ in 0..2 {
+        assert_eq!(started(&pooled, Some(&snapshot)).1, [5, 6]);
+    }
+    assert!(addresses() > before + 32, "a pool takes more than 32 GiB");
+    drop(pooled);
+    assert!(addresses() < before + 32, "the pool is still there");
+    assert_eq!(snapshot[0], 5);
+}
+
 /// Where the kernel does not lay the file under a start, that start and the later ones copy. Where
 /// it then gives no fresh pages in the file's place either, that one start ends with an error.
 #[cfg(target_os = "linux")]
@@ -474,7 +517,7 @@ fn starts_copy_once_the_kernel_refused_a_mapping() {
                 let sandbox = engine(PoolConfig::on_demand());
                 let snapshot = snapshot();
                 drop(started(&sandbox, None));
-                refuse_mappings(LEN, refused);
+                refuse_mappings(LEN, refused, libc::ENOMEM);
                 let first = try_started_as(PROGRAM, &sandbox, Some(&snapshot));
                 let fault = first.err().unwrap_or_default();
                 let no_memory = format!("code: {}", libc::ENOMEM);

@@ -1397,6 +1397,40 @@ fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
     ));
 }
 
+/// A program that reads past its memory is told of the memory limit when that limit refused it
+/// more, and of its own fault when a higher limit would not have helped.
+#[test]
+fn a_read_past_memory_names_the_limit_only_when_the_limit_refused_more() {
+    let sandbox = on_demand(EpochTicker::manual());
+    let told = |pages: &str, grows: &[u32], max_memory_bytes| {
+        let grows: String = grows
+            .iter()
+            .map(|by| format!("(drop (memory.grow (i32.const {by})))"))
+            .collect();
+        let program = format!(
+            r#"(module (memory (export "memory") {pages})
+                (func (export "_start") {grows} (drop (i32.load (i32.const -4)))))"#
+        );
+        let config = RunConfig {
+            max_memory_bytes,
+            ..RunConfig::default()
+        };
+        run(&sandbox, program, config).termination
+    };
+    let limit = Some(1 << 20);
+    let fault = Termination::Trap("out of bounds memory access".to_string());
+    assert_eq!(told("1", &[100], limit), Termination::MemoryLimitExceeded);
+    assert_eq!(
+        told("1", &[2, 100], limit),
+        Termination::MemoryLimitExceeded
+    );
+    assert_eq!(told("1", &[], limit), fault);
+    // It was refused much, and went on with less.
+    assert_eq!(told("1", &[100, 2], limit), fault);
+    // Its own maximum refused it.
+    assert_eq!(told("1 1", &[1], None), fault);
+}
+
 #[test]
 fn limiter_caps_cumulative_multi_memory_and_table_allocations() {
     let sandbox = on_demand(EpochTicker::manual());

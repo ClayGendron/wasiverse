@@ -665,6 +665,8 @@ class Session:
                 active = self._active_turn_cancel
                 if active is not None:
                     active.set()
+                # A turn whose step still waits for a place has ended, and its caller hears so now.
+                process().hurry(native.step)
                 # A wait that was cut short leaves the session to the thread still in it, whose
                 # shutdown may yet ask for the files the mounts' adapters hold.
                 if within_s is None or native.wait_ended(0.0) is not None:

@@ -312,69 +312,168 @@ def test_a_short_async_call_ends_beside_long_ones_that_hold_every_place(
     assert all(isinstance(end, asyncio.CancelledError) for end in ended), ended
 
 
-@pytest.mark.parametrize("started", [False, True], ids=["yet-to-start", "under-way"])
-def test_a_cancel_ends_a_call_that_waits_while_every_thread_is_held(
-    artifacts_ready: Path, started: bool
-) -> None:
-    """A call that is cancelled as it waits for a thread ends at once, though programs that
-    compute to their time limits hold every thread. So a timeout around a call bounds it."""
+async def _hold_every_thread(
+    pool: concurrent.futures.Executor, timeout_s: float
+) -> list[asyncio.Task[wasiverse.Completed]]:
+    """Two programs that compute for `timeout_s` seconds on `pool`, which has one place, once both
+    run. No other call starts on it while they do."""
+    arrived: list[Any] = []
+    both = asyncio.Barrier(3)
+    loops = [
+        asyncio.create_task(
+            wasiverse.run_async(
+                "python",
+                ["-c", "print(1, flush=True)\nwhile True: pass"],
+                timeout_s=timeout_s,
+                on_output=lambda _: arrived.append(asyncio.create_task(both.wait())),
+                executor=pool,
+            )
+        )
+        for _ in range(2)
+    ]
+    await asyncio.wait_for(both.wait(), 15)
+    return loops
 
-    async def main() -> tuple[float, int, bool]:
-        answer = asyncio.Event()
-        called = asyncio.Event()
+
+async def _end(loops: list[asyncio.Task[wasiverse.Completed]]) -> int:
+    """Cancel those of `loops` that still run, and say how many did."""
+    still_ran = sum(not loop.done() for loop in loops)
+    for loop in loops:
+        loop.cancel()
+    await asyncio.gather(*loops, return_exceptions=True)
+    return still_ran
+
+
+@pytest.mark.parametrize("ends", ["task", "session"])
+def test_a_call_that_waits_to_start_ends_at_once_when_it_is_stopped(
+    artifacts_ready: Path, ends: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that is cancelled, or whose session is closed, as it waits for a thread ends at
+    once, though programs that compute to their time limits hold every thread. So a timeout
+    around a call bounds it."""
+    pool = _process._Workers(1)
+    monkeypatch.setattr(_process.process(), "_executor", pool)
+
+    async def main() -> tuple[float, int]:
+        await wasiverse.run_async("python", ["-c", "pass"])
+        with wasiverse.open_session("python") as session:
+            loops = await _hold_every_thread(pool, 20)
+            if ends == "task":
+                waits = asyncio.create_task(wasiverse.run_async("python", ["-c", "print(1)"]))
+            else:
+                waits = asyncio.create_task(session.run_async("print(1)"))
+            await asyncio.sleep(0.1)
+            assert not waits.done()
+            begun = time.monotonic()
+            if ends == "task":
+                waits.cancel()
+            else:
+                session.close()
+            with pytest.raises((asyncio.CancelledError, wasiverse.SessionEnded)) as raised:
+                await waits
+            took = time.monotonic() - begun
+        assert raised.type is (asyncio.CancelledError if ends == "task" else wasiverse.SessionEnded)
+        return took, await _end(loops)
+
+    try:
+        took, still_ran = asyncio.run(main())
+    finally:
+        pool.shutdown()
+    assert still_ran == 2
+    assert took < 3, took
+
+
+@pytest.mark.parametrize("waits_for", ["sleep", "tool"])
+def test_a_call_under_way_goes_on_while_long_ones_hold_every_thread(
+    artifacts_ready: Path, waits_for: str
+) -> None:
+    """A program that wakes from a sleep, or whose tool answers, goes on at once, though programs
+    that compute for longer than its time limit hold every thread. Its limit runs, so it would be
+    stopped behind them."""
+    code = {
+        "sleep": "import time\nprint(1, flush=True)\ntime.sleep(1)\nprint(2)",
+        "tool": "from host import tools\ntools.ask()\nprint(2)",
+    }[waits_for]
+    pool = _process._Workers(1)
+
+    async def main() -> tuple[wasiverse.Completed, int]:
+        under_way, answer = asyncio.Event(), asyncio.Event()
 
         @tool
         async def ask() -> int:
-            called.set()
+            under_way.set()
             await answer.wait()
             return 1
 
-        async def run(code: str, **options: Any) -> wasiverse.Completed:
-            return await wasiverse.run_async("python", ["-c", code], executor=pool, **options)
-
-        def call() -> asyncio.Task[wasiverse.Completed]:
-            code = "from host import tools; tools.ask()" if started else "print(1)"
-            return asyncio.create_task(run(code, tools=[ask] if started else None))
-
-        await run("pass")
-        waits = call() if started else None
-        if started:
-            await asyncio.wait_for(called.wait(), 30)
-        both = asyncio.Barrier(3)
-        loops = [
-            asyncio.create_task(
-                run(
-                    "print(1, flush=True)\nwhile True: pass",
-                    timeout_s=20,
-                    on_output=lambda _: arrived.append(asyncio.create_task(both.wait())),
-                )
+        call = asyncio.create_task(
+            wasiverse.run_async(
+                "python",
+                ["-c", code],
+                timeout_s=10,
+                tools=[ask] if waits_for == "tool" else None,
+                on_output=lambda _: under_way.set(),
+                executor=pool,
             )
-            for _ in range(2)
-        ]
-        await asyncio.wait_for(both.wait(), 15)
+        )
+        await asyncio.wait_for(under_way.wait(), 30)
+        loops = await _hold_every_thread(pool, 20)
         answer.set()
-        waits = waits or call()
-        await asyncio.sleep(0.1)
-        waited = not waits.done()
-        begun = time.monotonic()
-        waits.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waits
-        took = time.monotonic() - begun
-        still_ran = sum(not loop.done() for loop in loops)
-        for loop in loops:
-            loop.cancel()
-        await asyncio.gather(*loops, return_exceptions=True)
-        return took, still_ran, waited
+        done = await call
+        return done, await _end(loops)
 
-    arrived: list[Any] = []
-    pool = _process._Workers(1)
     try:
-        took, still_ran, waited = asyncio.run(main())
+        done, still_ran = asyncio.run(main())
     finally:
         pool.shutdown()
-    assert (still_ran, waited) == (2, True)
-    assert took < 3, took
+    assert (done.exit_code, done.stopped, still_ran) == (0, None, 2)
+
+
+def test_a_turns_time_limit_runs_from_its_first_step(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait for a thread is no part of a turn's time limit, as it is none of a run's. A turn
+    stopped for time ends its session, and a busy server would lose sessions that did nothing."""
+    pool = _process._Workers(1)
+    monkeypatch.setattr(_process.process(), "_executor", pool)
+
+    async def main() -> list[wasiverse.Completed]:
+        await wasiverse.run_async("python", ["-c", "pass"])
+        with wasiverse.open_session("python") as session:
+            loops = await _hold_every_thread(pool, 3)
+            turn = await session.run_async("print(1)", timeout_s=1)
+            again = await session.run_async("print(2)", timeout_s=1)
+            return [turn, again, *await asyncio.gather(*loops)]
+
+    try:
+        turn, again, *loops = asyncio.run(main())
+    finally:
+        pool.shutdown()
+    assert [loop.stopped for loop in loops] == ["timeout"] * 2
+    assert [(t.stdout, t.stopped) for t in (turn, again)] == [(b"1\n", None), (b"2\n", None)]
+
+
+@pytest.mark.parametrize("order", ["close first", "cancel first"])
+def test_a_cancelled_turn_raises_the_cancel_though_its_session_closes(
+    artifacts_ready: Path, order: str
+) -> None:
+    """A task cancelled as its turn sleeps gets `CancelledError`, and no error of the session that
+    was closed beside it. A task group or a timeout around the turn rests on that."""
+
+    async def main() -> bool:
+        began = asyncio.Event()
+        session = wasiverse.open_session("python")
+        code = "import time\nprint(1, flush=True)\ntime.sleep(20)"
+        turn = asyncio.create_task(session.run_async(code, on_output=lambda _: began.set()))
+        await asyncio.wait_for(began.wait(), 30)
+        await asyncio.sleep(0.2)
+        both = [session.close, turn.cancel]
+        for do in both if order == "close first" else reversed(both):
+            do()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        return turn.cancelled()
+
+    assert asyncio.run(main())
 
 
 def test_short_jobs_run_no_more_at_once_than_there_are_places() -> None:
@@ -412,6 +511,58 @@ def test_short_jobs_run_no_more_at_once_than_there_are_places() -> None:
     workers.shutdown()
     with pytest.raises(RuntimeError):
         workers.submit(job, 1, takes=0)
+
+
+def test_the_threads_there_are_do_all_jobs_when_the_system_starts_no_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A job is taken in while a thread is there to do it, and refused with the system's own error
+    when none is. A stopped call's job is done once and before the others, and the pool then
+    starts threads again as before."""
+    refuses = False
+    start = threading.Thread.start
+
+    def may_start(thread: threading.Thread) -> None:
+        if refuses:
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", may_start)
+    workers = _process._Workers(1)
+    refuses = True
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        workers.submit(time.sleep, 0)
+    refuses = False
+    began, go_on = threading.Event(), threading.Event()
+    done: list[str] = []
+
+    def hold() -> None:
+        began.set()
+        go_on.wait(30)
+
+    class Call:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def step(self) -> None:
+            done.append(self.name)
+
+    first = workers.submit(hold)
+    assert began.wait(30)
+    refuses = True
+    calls = [Call(name) for name in ("one", "two", "stopped")]
+    jobs = [workers.submit(call.step) for call in calls]
+    workers.hurry(calls[2].step)
+    workers.hurry(calls[2].step)
+    assert done == []
+    go_on.set()
+    assert [job.result(30) for job in [first, *jobs]] == [None] * 4
+    assert done == ["stopped", "one", "two"]
+    refuses = False
+    # Both of two long jobs run at once, so no thread was lost.
+    both = threading.Barrier(2, timeout=30)
+    assert len({job.result(30) for job in [workers.submit(both.wait) for _ in range(2)]}) == 2
+    workers.shutdown()
 
 
 def test_jobs_that_wait_as_no_more_threads_start_are_all_ended() -> None:

@@ -4,7 +4,9 @@
 
 use crate::error::CoreError;
 use crate::grants::check_snapshot_dir_against_writable_grants;
-use crate::platform::{open_verified_private_file, write_atomic_private_file};
+use crate::platform::{
+    is_out_of_files, open_verified_private_file, out_of_files, write_atomic_private_file,
+};
 use crate::process::process;
 use crate::snapshot_memory::SnapshotMemory;
 use flate2::Compression;
@@ -299,7 +301,13 @@ impl Snapshot {
         })?;
         let _guard = check_snapshot_dir_against_writable_grants(parent)?;
         let file = open_verified_private_file(path).map_err(|e| {
-            CoreError::SnapshotMismatch(format!("refusing snapshot file '{}': {e}", path.display()))
+            let shown = path.display();
+            match is_out_of_files(&e) {
+                true => CoreError::Io(out_of_files(format!("opening '{shown}' failed"))),
+                false => {
+                    CoreError::SnapshotMismatch(format!("refusing snapshot file '{shown}': {e}"))
+                }
+            }
         })?;
         let mut reader = BufReader::new(file);
 

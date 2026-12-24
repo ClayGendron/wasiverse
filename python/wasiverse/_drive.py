@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import signal
 import socket
 import threading
@@ -20,9 +21,11 @@ from typing import TYPE_CHECKING, Any
 from wasiverse import _mounts
 from wasiverse._mounts import drain
 from wasiverse._process import (
+    Stage,
     hurry,
     process,
     python_waits_for_this_thread,
+    run_at,
     translate_native_error,
 )
 from wasiverse._types import OutputChunk
@@ -382,8 +385,7 @@ async def _give_up_async(
         while True:
             run.give_up()
             try:
-                in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
-                hurry(pool, run.step)
+                in_flight: asyncio.Future[dict[str, Any]] = run_at(loop, pool, Stage.ENDS, run.step)
             except RuntimeError:
                 in_flight = _step_here(loop, run)
             await drain(in_flight, None)
@@ -407,8 +409,8 @@ async def _stop_a_turn(
     run.cancel()
     try:
         while True:
-            in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
-            await _drain_step(pool, run, in_flight, run.cancel)
+            in_flight: asyncio.Future[dict[str, Any]] = run_at(loop, pool, Stage.ENDS, run.step)
+            await drain(in_flight, run.cancel)
             kind = in_flight.result()["kind"]
             if kind in ("done", "fs"):
                 return
@@ -529,11 +531,11 @@ def _step_here(loop: asyncio.AbstractEventLoop, run: Any) -> asyncio.Future[dict
 
 
 def _next_step(
-    loop: asyncio.AbstractEventLoop, pool: concurrent.futures.Executor, run: Any
+    loop: asyncio.AbstractEventLoop, pool: concurrent.futures.Executor, run: Any, stage: Stage
 ) -> asyncio.Future[dict[str, Any]]:
     """The run's next step, on the executor."""
     try:
-        return loop.run_in_executor(pool, run.step, True)
+        return run_at(loop, pool, stage, run.step, True)
     except RuntimeError:
         # A step releases Python's lock. Python waits for no daemon thread, so it could shut
         # down during a step on one and end the thread inside wasiverse. The call ends with
@@ -589,8 +591,12 @@ async def _sleep(
         # The caller of a session's turn leaves it as it would during a step.
         if abandons:
             run.cancel_leaving()
-            run.answer_slept()
-            await _drain_step(pool, run, _next_step(loop, pool, run), run.cancel_leaving)
+            # A close from elsewhere may have ended the turn as it slept, and it takes no answer
+            # then. The caller's own cancel is raised all the same.
+            with contextlib.suppress(Exception):
+                run.answer_slept()
+                in_flight = _next_step(loop, pool, run, Stage.ENDS)
+                await drain(in_flight, run.cancel_leaving)
         raise
     run.answer_slept()
 
@@ -604,9 +610,10 @@ async def _drive_async(
 ) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     pool = executor if executor is not None else process().get_executor()
+    stage = Stage.STARTS
     while True:
         try:
-            in_flight = _next_step(loop, pool, run)
+            in_flight = _next_step(loop, pool, run, stage)
         except RuntimeError:
             if not abandons:
                 await drain(loop.create_task(_give_up_async(loop, pool, run, answers)), None)
@@ -625,6 +632,7 @@ async def _drive_async(
             raise
         except BaseException as exc:
             raise translate_native_error(exc) from None
+        stage = Stage.GOES_ON
         kind = event["kind"]
         if kind == "done":
             output: dict[str, Any] = event["output"]

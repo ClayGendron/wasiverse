@@ -279,6 +279,8 @@ impl Relay {
 /// and keeping the one event that waits for the caller.
 pub(crate) struct HostSide {
     deadline_at: Option<Instant>,
+    /// How long the program may run from its first step, until that step.
+    time_limit: Option<Duration>,
     engine_cancel: Option<EngineCancel>,
     providers: ProviderTable,
     relay: Option<Relay>,
@@ -311,7 +313,10 @@ pub(crate) struct HostSide {
 /// What a [`HostSide`] starts from.
 #[derive(Default)]
 pub(crate) struct HostSetup {
+    /// When the program is stopped, whenever its first step comes.
     pub(crate) deadline_at: Option<Instant>,
+    /// How long it may run from its first step.
+    pub(crate) time_limit: Option<Duration>,
     pub(crate) providers: ProviderTable,
     pub(crate) stream_cap: Option<Option<usize>>,
     pub(crate) snapshot_memory_sha256: Option<String>,
@@ -339,6 +344,7 @@ impl HostSide {
         };
         Self {
             deadline_at: setup.deadline_at,
+            time_limit: setup.time_limit,
             engine_cancel,
             providers: setup.providers,
             relay: setup.stream_cap.map(|cap| Relay {
@@ -575,6 +581,14 @@ impl HostSide {
             sleep_bounded(u64::try_from(left.as_nanos()).unwrap_or(u64::MAX), cancel);
         }
         Ok(self.reply.take())
+    }
+
+    /// A step begins. The time limit runs from the first.
+    pub(crate) fn begin_step(&mut self) {
+        if let Some(limit) = self.time_limit.take() {
+            let ends = Instant::now().checked_add(limit);
+            self.deadline_at = [self.deadline_at, ends].into_iter().flatten().min();
+        }
     }
 
     /// Whether the engine may resume: refused, with nothing changed, while an event waits for
@@ -951,7 +965,8 @@ fn names_a_path_no_provider_takes(request: &FsRequest) -> bool {
 /// A run in progress, made by [`crate::Wasiverse::start`] or [`crate::Wasiverse::start_wasm`].
 /// It owns all it needs, so it may move between threads.
 pub struct Run {
-    machine: StepMachine,
+    /// The program, or `None` when the run was cancelled before its program was made ready.
+    machine: Option<StepMachine>,
     host: HostSide,
     callbacks: Callbacks,
     done: bool,
@@ -973,13 +988,41 @@ impl Run {
         };
         let host = HostSide::new(setup, Some(machine.cancel_handle()));
         Self {
-            machine,
+            machine: Some(machine),
             host,
             callbacks,
             done: false,
             out_of_time: false,
             _scratch: scratch,
         }
+    }
+
+    /// A run whose caller cancelled it before its program was made ready. Nothing is compiled
+    /// for it, and it ends `cancelled` in its first step.
+    pub(crate) fn never_started(
+        setup: HostSetup,
+        callbacks: Callbacks,
+        scratch: Option<Scratch>,
+    ) -> Self {
+        Self {
+            machine: None,
+            host: HostSide::new(setup, None),
+            callbacks,
+            done: false,
+            out_of_time: false,
+            _scratch: scratch,
+        }
+    }
+
+    /// The result of a run that ended as `out` says.
+    fn end(&mut self, out: RunOutput) -> Next {
+        self.done = true;
+        Next::Done(completed(
+            out,
+            self.host.snapshot_memory_sha256(),
+            self.host.tool_record(),
+            self.host.kept(),
+        ))
     }
 
     /// The compile of a file of the caller's own took the whole time limit. The program is
@@ -1007,12 +1050,14 @@ impl Run {
             return Ok(Next::Event(event));
         }
         loop {
+            let Some(machine) = &mut self.machine else {
+                return Ok(self.end(RunOutput::cancelled_before_it_started()));
+            };
             let reply = self.host.take_reply()?;
             if let Some(cap) = self.host.take_door_cap() {
-                self.machine.set_max_host_request_bytes(Some(cap));
+                machine.set_max_host_request_bytes(Some(cap));
             }
-            let step = self
-                .machine
+            let step = machine
                 .step(reply)
                 .inspect_err(|_| self.done = true)
                 .map_err(Error::from_core)?;
@@ -1032,7 +1077,6 @@ impl Run {
                 }
                 Step::Yielded { .. } => {}
                 Step::Done(mut out) => {
-                    self.done = true;
                     // The compile took the whole time limit. The run ends as any timeout does,
                     // with no fuel figure, so a call reports the same whether its module was
                     // compiled before or in this call.
@@ -1040,12 +1084,7 @@ impl Run {
                         out.termination = Termination::Deadline;
                         out.fuel_used = None;
                     }
-                    return Ok(Next::Done(completed(
-                        out,
-                        self.host.snapshot_memory_sha256(),
-                        self.host.tool_record(),
-                        self.host.kept(),
-                    )));
+                    return Ok(self.end(out));
                 }
             }
         }

@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::{OutputConfig, SessionConfig};
 use wasiverse_core::session::{
@@ -585,16 +585,6 @@ impl Session {
     /// The engine's turn and the host's side of it for `code` with `opts`.
     fn turn_config(&self, code: &str, opts: TurnOptions) -> (TurnConfig, HostSetup) {
         let defaults = &self.turn_defaults;
-        // A turn cannot outlast its session. The engine stops the program at the session's
-        // lifetime; this stops a wait on a gate or a tool there too, which the engine cannot.
-        let turn_ends = opts
-            .timeout
-            .unwrap_or(defaults.deadline)
-            .and_then(|d| Instant::now().checked_add(d));
-        let deadline_at = match (turn_ends, self.machine.with(|m| m.lifetime_ends_at())) {
-            (Some(turn), Some(life)) => Some(turn.min(life)),
-            (turn, life) => turn.or(life),
-        };
         let stream_cap = opts
             .on_output
             .is_some()
@@ -615,7 +605,10 @@ impl Session {
             ..TurnConfig::default()
         };
         let setup = HostSetup {
-            deadline_at,
+            // A turn cannot outlast its session. The engine stops the program at the session's
+            // lifetime; this stops a wait on a gate or a tool there too, which the engine cannot.
+            deadline_at: self.machine.with(|m| m.lifetime_ends_at()),
+            time_limit: opts.timeout.unwrap_or(defaults.deadline),
             providers: self.callbacks.providers.clone(),
             stream_cap,
             snapshot_memory_sha256: self.snapshot_memory_sha256.clone(),
@@ -651,6 +644,7 @@ impl Session {
                 }
                 // The turn stays parked until its event is answered.
                 turn.host.ready_to_step()?;
+                turn.host.begin_step();
                 turn.host.hand_out_sleeps(hands_out_sleeps);
             }
             match std::mem::replace(&mut slot.work, Work::Stepping(me)) {

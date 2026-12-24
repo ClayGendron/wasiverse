@@ -1,0 +1,32 @@
+diff --git a/sqlite3.c b/sqlite3.c
+index 21ce7df..722b020 100644
+--- a/sqlite3.c
++++ b/sqlite3.c
+@@ -19006,6 +19006,9 @@ struct sqlite3 {
+   u8 eOpenState;                /* Current condition of the connection */
+   u8 nFpDigit;                  /* Significant digits to keep on double->text */
+   u8 bPendingSchemaReset;       /* 1 or more schema resets pending */
++#if defined(__wasi__) && SQLITE_TEMP_STORE==1
++  u8 eTempDir;                  /* 1: a temp file has a folder 2: none 0: unknown */
++#endif
+   int nextPagesize;             /* Pagesize after VACUUM if >0 */
+   i64 nChange;                  /* Value returned by sqlite3_changes() */
+   i64 nTotalChange;             /* Value returned by sqlite3_total_changes() */
+@@ -195351,6 +195354,17 @@ SQLITE_PRIVATE int sqlite3Checkpoint(sqlite3 *db, int iDb, int eMode, int *pnLog
+ */
+ SQLITE_PRIVATE int sqlite3TempInMemory(const sqlite3 *db){
+ #if SQLITE_TEMP_STORE==1
++#ifdef __wasi__
++  /* A program in a sandbox may have no folder where it may write a temporary
++  ** file.  It then keeps in memory what it was not told to keep in a file.
++  ** Each connection looks for the folder once, when it first needs to know. */
++  if( db->temp_store==0 && sqlite3_temp_directory==0 ){
++    if( db->eTempDir==0 ){
++      ((sqlite3*)db)->eTempDir = unixTempFileDir()!=0 ? 1 : 2;
++    }
++    return db->eTempDir==2;
++  }
++#endif
+   return ( db->temp_store==2 );
+ #endif
+ #if SQLITE_TEMP_STORE==2

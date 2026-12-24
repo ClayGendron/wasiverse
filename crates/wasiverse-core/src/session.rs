@@ -44,8 +44,7 @@ use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{
     CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET, SharedStepSlot, StepPhase,
     StoreState, after_a_turn, after_the_last_turn, arm_guest_fuel, arm_store_epoch, before_a_turn,
-    classify_error, end_open_files, is_pool_exhausted_error, leave_open_files, run_output,
-    start_memory,
+    classify_error, end_open_files, has_no_room, leave_open_files, run_output, start_memory,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -194,8 +193,6 @@ pub struct SessionMachine {
     /// The directory the session names, until its first turn finishes: that turn's setup enters
     /// it, and a failure there ends the session with the guest's line.
     entering_cwd: Option<String>,
-    /// The turn under way has the session's lifetime as its deadline, not a time of its own.
-    turn_ends_at_lifetime: bool,
     /// What went wrong on the mounts as the session opened, for the first turn's record.
     opening: Option<FileRecord>,
     /// The turn under way was given up because the caller's code failed, so the session ends
@@ -274,7 +271,7 @@ impl SessionMachine {
         let mut live = poll_sync_future(
             &slot_for_poll,
             Box::pin(async move {
-                let is_start_free = known.is_start_free;
+                let is_start_free = known.starts_as.is_some();
                 if is_start_free {
                     store.set_fuel(SETUP_FUEL_BUDGET).map_err(|e| {
                         CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}"))
@@ -283,8 +280,8 @@ impl SessionMachine {
                     let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 }
                 let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
-                    if is_pool_exhausted_error(&e) {
-                        CoreError::PoolExhausted
+                    if let Some(refused) = has_no_room(&e) {
+                        refused
                     } else {
                         CoreError::Wasmtime(format!("session instantiate failed: {e:#}"))
                     }
@@ -340,7 +337,6 @@ impl SessionMachine {
             last_activity: now,
             counted_open: true,
             entering_cwd,
-            turn_ends_at_lifetime: false,
             opening: Some(opening),
             failed: false,
             at_timed_end: None,
@@ -766,21 +762,12 @@ impl SessionMachine {
         } else {
             self.fuel_slice
         };
-        let mut deadline = if turn.override_deadline {
+        let time_limit = if turn.override_deadline {
             turn.deadline
         } else {
             turn.deadline.or(self.default_deadline)
         };
-        self.turn_ends_at_lifetime = false;
-        if let Some(life) = self.lifetime {
-            let rem = life.saturating_sub(self.opened_at.elapsed());
-            // Remembered for the turn's end: stopped for time, the session ended at its lifetime.
-            self.turn_ends_at_lifetime = deadline.is_none_or(|d| rem <= d);
-            deadline = Some(match deadline {
-                Some(d) => d.min(rem),
-                None => rem,
-            });
-        }
+        let (lifetime, opened_at) = (self.lifetime, self.opened_at);
         let output_limit = if turn.override_output {
             turn.output.limit_bytes
         } else {
@@ -795,7 +782,6 @@ impl SessionMachine {
             turn.output.stream_to_host,
         );
         live.store.data_mut().limiter.reset_turn_hit();
-        arm_store_epoch(&mut live.store, deadline);
 
         let slot = Arc::clone(&self.slot);
         let cancel = self.cancel.clone();
@@ -804,6 +790,15 @@ impl SessionMachine {
         let stdin_bytes = turn.stdin;
 
         let fut = Box::pin(async move {
+            // The time limit runs from the turn's first step, which may wait long for a thread.
+            // The session's lifetime has run all the while, and cuts the limit short.
+            let left = lifetime.map(|life| life.saturating_sub(opened_at.elapsed()));
+            // Remembered for the turn's end: stopped for time, the session ended at its lifetime.
+            let ends_at_lifetime =
+                left.is_some_and(|left| time_limit.is_none_or(|limit| left <= limit));
+            let deadline = if ends_at_lifetime { left } else { time_limit };
+            arm_store_epoch(&mut live.store, deadline);
+
             if max_fuel == Some(0) {
                 // A turn with no fuel is stopped at its limit before its code runs, and the
                 // files an earlier turn left open go as at any stop.
@@ -814,6 +809,7 @@ impl SessionMachine {
                     output: turn_output(run, true),
                     fatal_reason: Some(SessionEnd::Stopped(Termination::OutOfFuel)),
                     ending: Ending::Stopped,
+                    ends_at_lifetime,
                 });
             }
 
@@ -885,8 +881,8 @@ impl SessionMachine {
                 }
                 Err(TurnGuestError::Core(err)) => return Err(err),
                 Err(TurnGuestError::Wasm(e)) => {
-                    let mem_hit = live.store.data().limiter.memory_limit_hit();
-                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let growth = live.store.data().limiter.refused();
+                    let (term, fuel_opt) = classify_error(&e, growth, used);
                     let ending = match term {
                         Termination::Exited(_) => Ending::Exited,
                         _ => Ending::Stopped,
@@ -924,6 +920,7 @@ impl SessionMachine {
                 output,
                 fatal_reason: ended_reason,
                 ending,
+                ends_at_lifetime,
             })
         });
 
@@ -1049,7 +1046,7 @@ impl SessionMachine {
                 // ended the session at its lifetime, the bound its caller set, and the
                 // session says so. The turn's own result still says `timeout`.
                 let reason = match reason {
-                    SessionEnd::Stopped(Termination::Deadline) if self.turn_ends_at_lifetime => {
+                    SessionEnd::Stopped(Termination::Deadline) if finished.ends_at_lifetime => {
                         SessionEnd::Lifetime
                     }
                     reason => reason,
@@ -1626,6 +1623,8 @@ pub struct TurnStepFinished {
     fatal_reason: Option<SessionEnd>,
     /// How the turn ended, as the rule for its open files saw it.
     ending: Ending,
+    /// The turn had the session's lifetime as its deadline, not a time of its own.
+    ends_at_lifetime: bool,
 }
 
 /// One step outcome from a suspendable session turn.
@@ -1823,17 +1822,17 @@ where
                 Some(arm_guest_fuel(&mut store, max_fuel, fuel_slice)?)
             };
             let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
-                if is_pool_exhausted_error(&e) {
-                    CoreError::PoolExhausted
+                if let Some(refused) = has_no_room(&e) {
+                    refused
                 } else {
-                    let mem_hit = store.data().limiter.memory_limit_hit();
+                    let growth = store.data().limiter.refused();
                     let used = if let Some(b) = pre_budget {
                         let rem = store.get_fuel().unwrap_or(0);
                         b.saturating_sub(rem)
                     } else {
                         0
                     };
-                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let (term, fuel_opt) = classify_error(&e, growth, used);
                     let reason = term
                         .trapped_string()
                         .unwrap_or_else(|| "stopped".to_string());
@@ -1859,10 +1858,10 @@ where
                     .call_async(&mut store, prelude_code.len() as i32)
                     .await
                     .map_err(|e| {
-                        let mem_hit = store.data().limiter.memory_limit_hit();
+                        let growth = store.data().limiter.refused();
                         let rem = store.get_fuel().unwrap_or(0);
                         let used = budget.saturating_sub(rem);
-                        let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                        let (term, fuel_opt) = classify_error(&e, growth, used);
                         let reason = term
                             .trapped_string()
                             .unwrap_or_else(|| "stopped".to_string());
@@ -1887,10 +1886,10 @@ where
                 .call_async(&mut store, (ptr, prelude_code.len() as i32))
                 .await
                 .map_err(|e| {
-                    let mem_hit = store.data().limiter.memory_limit_hit();
+                    let growth = store.data().limiter.refused();
                     let rem = store.get_fuel().unwrap_or(0);
                     let used = budget.saturating_sub(rem);
-                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let (term, fuel_opt) = classify_error(&e, growth, used);
                     let last_line = last_stderr_line(&store);
                     // Code that ends the program outright was not stopped at a limit: it exited,
                     // and the refusal says so in the words of code that returned a failure.

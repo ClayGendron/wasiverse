@@ -576,3 +576,32 @@ def test_code_read_for_a_modules_name_is_never_another_modules(artifacts_ready: 
     while the archive still lists it as it did."""
     got = python_json(KEPT_CODE, root=True)
     assert got == ["second", "new", "third", "third", False, "/mine.zip/three.pyc"], got
+
+
+STALE_BYTECODE = """
+import importlib, importlib.util, os, py_compile, sys, time, zipfile
+def compiled(source, when):
+    open("/m.py", "w").write(source)
+    os.utime("/m.py", (when, when))
+    py_compile.compile("/m.py", "/m.pyc", dfile="m.py", doraise=True)
+    return open("/m.pyc", "rb").read()
+def archive(source, when):
+    with zipfile.ZipFile("/mine.zip", "w") as z:
+        z.writestr(zipfile.ZipInfo("m.pyc", time.gmtime(BEFORE)[:6]), bytecode)
+        z.writestr(zipfile.ZipInfo("m.py", time.gmtime(when)[:6]), source)
+    importlib.invalidate_caches()
+BEFORE, AFTER = 1700000000, 1700001000
+bytecode = compiled("WHO = 'old'", BEFORE)
+archive("WHO = 'old'", BEFORE)
+sys.path.append("/mine.zip")
+spec = importlib.util.find_spec("m")
+archive("WHO = 'new'", AFTER)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(module.WHO)
+"""
+
+
+def test_code_read_before_an_archive_was_replaced_is_not_run(artifacts_ready: Path) -> None:
+    """The archive's bytecode is the same bytes in both, and is older than the second's source."""
+    assert printed(python(STALE_BYTECODE, root=True)) == "new\n"

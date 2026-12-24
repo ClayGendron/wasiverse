@@ -327,13 +327,15 @@ impl SealedMemory {
     /// A copy of `bytes`, which are not empty.
     pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
         let (file, len) = (sealed_memory_file(bytes)?, bytes.len());
+        // A private mapping of a file nothing writes is the file's own pages. Before Linux 6.7 a
+        // shared one of a file sealed against writes is refused, though it could only be read.
         // SAFETY: a new mapping, at an address the system chooses, which can only be read.
         let at = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 len,
                 libc::PROT_READ,
-                libc::MAP_SHARED,
+                libc::MAP_PRIVATE,
                 file.as_raw_fd(),
                 0,
             )
@@ -1431,16 +1433,28 @@ pub fn keeps_locks(folder: &Path) -> bool {
 
 /// This boot of this kernel, which keeps the locks of every process under it.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub fn boot_id() -> Option<String> {
-    let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+pub fn boot_id() -> io::Result<Option<String>> {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(id) = ID.get() {
+        return Ok(Some(id.clone()));
+    }
+    let text = match std::fs::read_to_string("/proc/sys/kernel/random/boot_id") {
+        Err(e) if super::is_out_of_files(&e) => return Err(e),
+        read => read.unwrap_or_default(),
+    };
     let id = text.trim();
-    (!id.is_empty()).then(|| id.to_string())
+    Ok((!id.is_empty()).then(|| ID.get_or_init(|| id.to_string()).clone()))
 }
 
 /// This boot of this kernel, which keeps the locks of every process under it.
 #[cfg(target_vendor = "apple")]
+pub fn boot_id() -> io::Result<Option<String>> {
+    Ok(boot_session())
+}
+
+#[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
-pub fn boot_id() -> Option<String> {
+fn boot_session() -> Option<String> {
     let mut buf = [0u8; 128];
     let mut len = buf.len();
     // SAFETY: the name is NUL-terminated, and `buf` and `len` describe a writable buffer that
@@ -1464,8 +1478,8 @@ pub fn boot_id() -> Option<String> {
 
 /// No boot of the kernel is known here, so no lock is trusted.
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-pub fn boot_id() -> Option<String> {
-    None
+pub fn boot_id() -> io::Result<Option<String>> {
+    Ok(None)
 }
 
 /// Make the folders `missing` names, one inside the next, in the folder `existing`, which must

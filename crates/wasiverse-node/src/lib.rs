@@ -20,7 +20,7 @@ use crate::events::{Message, answer_of, file_event, message_of};
 use crate::options::SentBytes;
 use crate::panics::{barrier, panic_text};
 use crate::planted::planted;
-use crate::process::{acquire_worker_pool, begin_env_task, worker_pool};
+use crate::process::{acquire_worker_pool, begin_env_task, calls_were_stopped};
 use crate::snapshots::NativeSnapshot;
 use crate::worker::{Stage, WorkerPool};
 use napi::bindgen_prelude::{AsyncTask, BufferSlice, Either};
@@ -29,7 +29,7 @@ use napi_derive::napi;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::tools::RunningCalls;
 use wasiverse::{
@@ -525,8 +525,6 @@ struct Stepped<T> {
 struct Steps {
     /// Whether it has taken one yet.
     taken: AtomicBool,
-    /// The number the last one waits under. The first job of a pool is number 1.
-    last: AtomicU64,
 }
 
 impl Steps {
@@ -542,13 +540,13 @@ impl Steps {
     fn begin_again(&self) {
         self.taken.store(false, Ordering::Release);
     }
+}
 
-    /// The run or the turn is stopped, so a step that still waits for a worker is taken now.
-    fn stopped(&self) {
-        if let Some(pool) = worker_pool() {
-            pool.stopped(self.last.load(Ordering::Acquire));
-        }
-    }
+/// Stop the call that `cancel` is for. A step of it that waits for a worker is taken now, and one
+/// submitted later waits for no place.
+fn stop(cancel: &CancelHandle) {
+    cancel.cancel();
+    calls_were_stopped();
 }
 
 impl<T: Stepper> Stepped<T> {
@@ -681,13 +679,12 @@ fn step_on_worker(
     cancel: CancelHandle,
     step: impl FnOnce() -> std::thread::Result<Result<Message>> + Send + 'static,
 ) -> Result<JsObject> {
-    let guard = begin_env_task(env, cancel)?;
+    let guard = begin_env_task(env, cancel.clone())?;
     let ticket = pool
         .reserve(steps.next())
         .map_err(|r| coded_error("ERR_WASIVERSE_RUNTIME", r))?;
     let (deferred, promise) = env.create_deferred::<JsObject, _>()?;
-    steps.last.store(ticket.number(), Ordering::Release);
-    ticket.submit(move || {
+    ticket.submit(cancel, move || {
         let outcome = step().unwrap_or_else(|_| {
             Err(coded_error(
                 "ERR_WASIVERSE_RUNTIME",
@@ -829,8 +826,7 @@ impl NativeRun {
 
     #[napi(catch_unwind)]
     pub fn cancel(&self) {
-        self.cancel.cancel();
-        self.stepped.steps.stopped();
+        stop(&self.cancel);
     }
 
     /// How long JavaScript may wait on the gate or the tool the last step handed out.
@@ -849,8 +845,7 @@ impl NativeRun {
 
     #[napi(catch_unwind)]
     pub fn close(&self) {
-        self.cancel.cancel();
-        self.stepped.steps.stopped();
+        stop(&self.cancel);
         self.stepped.close();
     }
 
@@ -1068,8 +1063,7 @@ impl NativeSession {
 
     #[napi(catch_unwind)]
     pub fn cancel_turn(&self) {
-        self.cancel_handle().cancel();
-        self.steps.stopped();
+        stop(&self.cancel_handle());
     }
 
     #[napi(catch_unwind)]

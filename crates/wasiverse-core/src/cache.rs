@@ -8,8 +8,8 @@ use crate::error::CoreError;
 #[cfg(feature = "cranelift")]
 use crate::error::not_compiled;
 use crate::platform::{
-    create_cache_file_if_absent, file_stamp, open_verified_cache_file, verify_existing_cache_dir,
-    verify_or_create_cache_dir, write_atomic_cache_file,
+    create_cache_file_if_absent, file_stamp, is_out_of_files, open_verified_cache_file,
+    out_of_files, verify_existing_cache_dir, verify_or_create_cache_dir, write_atomic_cache_file,
 };
 use crate::process::process;
 use crate::wasm_limits::{WasmLimits, check_wasm_limits};
@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use wasiverse_catalog::{current_host_platform, sha256_hex, verify_bytes_sha256};
 use wasmtime::{Engine, Module};
@@ -28,6 +28,9 @@ pub const DEFAULT_ARBITRARY_LRU_BYTES: usize = 128 * 1024 * 1024;
 /// The most modules of the caller's own files that are kept, however small the files. Each takes
 /// two of the 65,530 ranges of memory that Linux lets a process have.
 const MOST_KEPT_MODULES: usize = 4096;
+
+/// How many caches keep modules of the caller's own files. Each engine has one.
+static CACHES_IN_USE: AtomicUsize = AtomicUsize::new(0);
 
 /// What is being made now, by its key. A caller who wants what another is making waits for it,
 /// so many first requests for one program compile it once, and hold the memory of one compile.
@@ -51,17 +54,31 @@ impl<K: Ord> Default for UnderWay<K> {
     }
 }
 
+/// Whether this is one of the threads that compiles share, as when the caller asks for its
+/// programs from a parallel loop of its own. Were it to wait for a compile, that compile could
+/// wait for this thread.
+fn is_a_thread_of_compiles() -> bool {
+    #[cfg(feature = "cranelift")]
+    {
+        rayon_core::current_thread_index().is_some()
+    }
+    #[cfg(not(feature = "cranelift"))]
+    {
+        false
+    }
+}
+
 impl<K: Ord + Clone> UnderWay<K> {
     /// The right to make what has `key`. When another caller is making it, wait until that one
     /// ends, well or not, and give nothing. A caller given nothing that still does not find the
     /// thing made makes it at once, so a file that does not compile is not refused to one caller
-    /// after the other.
+    /// after the other. A thread that compiles run on waits for none, and makes it beside.
     fn begin(&self, key: K) -> Option<Making<'_, K>> {
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         if keys.insert(key.clone()) {
             return Some(Making { of: self, key });
         }
-        while keys.contains(&key) {
+        while !is_a_thread_of_compiles() && keys.contains(&key) {
             keys = self
                 .ended
                 .wait(keys)
@@ -233,6 +250,14 @@ impl Default for CacheConfig {
             trust_copied_cache: false,
         }
     }
+}
+
+/// The error of a compiled program that could not be read from the cache in `dir` for want of an
+/// open file. To compile it instead would hold every processor for as long as that takes, and the
+/// program needs open files to run too.
+fn no_file_free_for(dir: &Path) -> CoreError {
+    let what = format!("opening the compile cache at '{}' failed", dir.display());
+    CoreError::Io(out_of_files(what))
 }
 
 /// Audited single `unsafe` seam loading a Wasmtime compiled module from an already-verified `File`.
@@ -598,6 +623,7 @@ impl ModuleCache {
         let resolved_dir = match verify_existing_cache_dir(dir, self.config.allow_system_cache) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if is_out_of_files(&e) => return Err(no_file_free_for(dir)),
             Err(e) => {
                 process().emit_warning(
                     "cache",
@@ -621,8 +647,9 @@ impl ModuleCache {
                         self.config.allow_system_cache,
                     ) {
                         Ok(has_start) => has_start,
+                        Err(e) if is_out_of_files(&e) => return Err(no_file_free_for(dir)),
                         Err(reason) => {
-                            process().emit_warning("cache", reason);
+                            process().emit_warning("cache", reason.to_string());
                             return Ok(None);
                         }
                     }
@@ -647,6 +674,7 @@ impl ModuleCache {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if is_out_of_files(&e) => return Err(no_file_free_for(dir)),
             Err(e) => {
                 process().emit_warning("cache", format!("refusing cache entry '{filename}': {e}"));
             }
@@ -800,7 +828,11 @@ impl ModuleCache {
         {
             return Ok((cached, expected.to_string(), has_start));
         }
-        let bytes = crate::platform::read_file_bytes(wasm_path)?;
+        let bytes =
+            crate::platform::read_file_bytes(wasm_path).map_err(|e| match is_out_of_files(&e) {
+                true => out_of_files(format!("reading '{}' failed", wasm_path.display())),
+                false => e,
+            })?;
         // With a hash given, the cache was just asked for it, so it is not asked again.
         let look = expected_sha256.is_none();
         self.load_or_compile_bytes(engine, &bytes, expected_sha256, look, limits)
@@ -1226,17 +1258,21 @@ fn verify_sidecar_for_file(
     filename: &str,
     file: &mut File,
     allow_system: bool,
-) -> Result<bool, String> {
-    let raw = read_entry_record(dir, filename, allow_system)
-        .map_err(|e| format!("failed to read sidecar for '{filename}': {e}"))?;
+) -> std::io::Result<bool> {
+    let raw =
+        read_entry_record(dir, filename, allow_system).map_err(|e| match is_out_of_files(&e) {
+            true => e,
+            false => std::io::Error::other(format!("failed to read sidecar for '{filename}': {e}")),
+        })?;
     let mut parts = raw.split_whitespace();
     let expected = parts.next().unwrap_or("");
     let has_start_section = !parts.any(|tok| tok == "start=0");
-    let actual = blake3_of_file(file).map_err(|e| format!("failed to hash '{filename}': {e}"))?;
+    let actual = blake3_of_file(file)
+        .map_err(|e| std::io::Error::other(format!("failed to hash '{filename}': {e}")))?;
     if actual != expected {
-        return Err(format!(
+        return Err(std::io::Error::other(format!(
             "BLAKE3 mismatch for '{filename}': expected {expected}, got {actual}"
-        ));
+        )));
     }
     Ok(has_start_section)
 }
@@ -1254,6 +1290,8 @@ pub struct ArbitraryWasmCache {
 
 #[derive(Default)]
 struct LruInner {
+    /// Whether this cache is counted among [`CACHES_IN_USE`].
+    is_counted: bool,
     total_bytes: usize,
     /// Counts the uses, so the entry used last has the highest number.
     uses: u64,
@@ -1270,6 +1308,8 @@ struct KeptModule {
 /// A module the [`ArbitraryWasmCache`] gave.
 pub struct OwnModule {
     pub module: Module,
+    /// The file it was compiled from.
+    key: [u8; 32],
     /// False only when the file is proven to have no `start` section.
     pub may_have_start: bool,
     /// The modules the cache let go of to keep this one.
@@ -1283,6 +1323,7 @@ impl LruInner {
         kept.used = self.uses;
         Some(OwnModule {
             module: kept.module.clone(),
+            key: *key,
             may_have_start: kept.may_have_start,
             let_go: Vec::new(),
         })
@@ -1296,6 +1337,12 @@ impl LruInner {
         if module.bytes > max_bytes {
             return let_go;
         }
+        let caches = if std::mem::replace(&mut self.is_counted, true) {
+            CACHES_IN_USE.load(Ordering::Relaxed)
+        } else {
+            CACHES_IN_USE.fetch_add(1, Ordering::Relaxed) + 1
+        };
+        let max_modules = max_modules / caches.max(1);
         while self.total_bytes.saturating_add(module.bytes) > max_bytes
             || self.entries.len() >= max_modules.max(1)
         {
@@ -1316,9 +1363,18 @@ impl LruInner {
     }
 }
 
-/// How many modules may be kept. On Linux, a module compiled in memory holds an open file for as
-/// long as it is kept, so they take at most half of the files the process may have open, and
-/// leave the rest to the sockets and files of the program around it.
+impl Drop for LruInner {
+    fn drop(&mut self) {
+        if self.is_counted {
+            CACHES_IN_USE.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// How many modules the caches of this process may keep, each an even share. On Linux, a module
+/// compiled in memory holds an open file for as long as it is kept, so they take about half of
+/// the files the process may have open, and leave the rest to the sockets and files of the
+/// program around it.
 #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
 fn most_kept_modules() -> usize {
     crate::platform::most_open_files()
@@ -1333,6 +1389,13 @@ impl ArbitraryWasmCache {
             inner: Mutex::new(LruInner::default()),
             under_way: UnderWay::default(),
         }
+    }
+
+    /// Whether the cache keeps `own`. It lets a module go for others, and keeps none of a file
+    /// larger than all it may hold.
+    pub(crate) fn keeps(&self, own: &OwnModule) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        (inner.entries.get(&own.key)).is_some_and(|kept| Module::same(&kept.module, &own.module))
     }
 
     /// The module compiled from `wasm_bytes`, from the cache when these bytes were compiled
@@ -1383,6 +1446,7 @@ impl ArbitraryWasmCache {
             };
             Ok(OwnModule {
                 module,
+                key,
                 may_have_start,
                 let_go,
             })

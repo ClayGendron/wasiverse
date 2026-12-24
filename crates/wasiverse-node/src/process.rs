@@ -159,9 +159,12 @@ pub fn acquire_worker_pool(env: &mut Env) -> Result<Arc<WorkerPool>> {
     Ok(created)
 }
 
-/// The process's worker pool, if a call has made it.
-pub fn worker_pool() -> Option<Arc<WorkerPool>> {
-    state().lock().ok()?.pool.clone()
+/// Some calls were stopped, so the steps of theirs that wait for a worker are taken now.
+pub fn calls_were_stopped() {
+    let pool = state().lock().ok().and_then(|inner| inner.pool.clone());
+    if let Some(pool) = pool {
+        pool.calls_were_stopped();
+    }
 }
 
 /// Cancel what the environment has under way, wait for it no longer than `grace`, and let go of
@@ -181,6 +184,7 @@ fn end_env(env_key: usize, grace: Duration) {
     for cancel in cancels {
         cancel.cancel();
     }
+    calls_were_stopped();
 
     let taken_pool = {
         let Ok(mut inner) = state().lock() else {

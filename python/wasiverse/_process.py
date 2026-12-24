@@ -16,7 +16,9 @@ import atexit
 import collections
 import concurrent.futures
 import contextlib
+import enum
 import os
+import sys
 import threading
 import time
 import warnings
@@ -90,11 +92,31 @@ class _Job:
             self.future.set_result(result)
 
 
+class Stage(enum.Enum):
+    """What a job is to the call it steps."""
+
+    STARTS = enum.auto()
+    """It starts the call."""
+    GOES_ON = enum.auto()
+    """The call is under way, and goes on after its caller answered it or its sleep ended."""
+    ENDS = enum.auto()
+    """The call was stopped, and has little left to do."""
+
+
+# How many jobs of calls under way may go ahead in a row while a call waits to start. So programs
+# that call back without end do not keep every other call from starting until their time is up.
+_MOST_AHEAD = 16
+
+
 class _Workers(concurrent.futures.Executor):
     """The threads that async calls run on. A job runs in one of `places`. One that has run for
     long leaves its place to the next and goes on beside it, so a few programs that compute to
-    their time limits do not keep every other call waiting. As many again as there are places
-    may do so.
+    their time limits do not keep every other call waiting.
+
+    A call starts only while fewer than twice as many jobs run as there are places. One under way
+    goes ahead of those yet to start and waits for a place alone. Its time limit runs, and it
+    would be stopped behind programs that compute to the end of theirs. A stopped call waits for
+    no place.
 
     A thread that ends a job takes the next one itself, so that a busy server hands nothing from
     thread to thread. It holds an executor of threads and is none itself: Python loads that class
@@ -102,116 +124,191 @@ class _Workers(concurrent.futures.Executor):
 
     def __init__(self, places: int) -> None:
         self._places = places
+        # It starts a thread only as one is asked for below, so it needs no limit of its own.
         self._threads = concurrent.futures.ThreadPoolExecutor(
-            max_workers=2 * places, thread_name_prefix="wasiverse-worker"
-        )
-        # The threads for the jobs that can wait for no place. It starts none until one comes.
-        self._threads_beside = concurrent.futures.ThreadPoolExecutor(
-            max_workers=places, thread_name_prefix="wasiverse-stop"
+            max_workers=sys.maxsize, thread_name_prefix="wasiverse-worker"
         )
         # Held for a few steps at a time, never over a call of another's code.
         self._lock = threading.Lock()
-        self._waiting: collections.deque[_Job] = collections.deque()
-        # When the job each thread runs began, by the thread.
+        # The jobs that wait, by their stage.
+        self._starting: collections.deque[_Job] = collections.deque()
+        self._going_on: collections.deque[_Job] = collections.deque()
+        self._ending: collections.deque[_Job] = collections.deque()
+        # How many calls under way went ahead in a row of one that waits to start.
+        self._went_ahead = 0
+        # When the job each thread runs in a place began, by the thread.
         self._began: dict[int, float] = {}
-        # The threads asked for, and those of them that have not looked for a job yet.
-        self._asked = 0
+        # How many jobs of stopped calls run. No more do at once than there are places.
+        self._ends = 0
+        # The threads that look for jobs or run them, and those asked for that have not come yet.
+        self._there = 0
         self._coming = 0
         # Whether a thread sleeps until the next job leaves its place.
         self._watched = False
+        self._is_shut_down = False
 
     def submit(
         self, fn: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs
     ) -> concurrent.futures.Future[_T]:
+        return self.submit_at(Stage.STARTS, fn, *args, **kwargs)
+
+    def submit_at(
+        self, stage: Stage, fn: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs
+    ) -> concurrent.futures.Future[_T]:
+        """Submit a job that is at `stage` of its call."""
         future: concurrent.futures.Future[_T] = concurrent.futures.Future()
         job = _Job(future, fn, args, kwargs)
+        line = self._ending
+        if stage is not Stage.ENDS:
+            line = self._starting if stage is Stage.STARTS else self._going_on
         with self._lock:
-            self._waiting.append(job)
+            line.append(job)
             try:
                 self._see_to_those_waiting(time.monotonic())
-            except BaseException:
-                # Python takes no more jobs as it exits, and says so to whoever made this one.
-                self._waiting.remove(job)
-                raise
+            except BaseException as error:
+                # When the system refuses one more thread, one that is there takes the job. As
+                # Python exits it takes no more jobs, and says so to whoever made this one.
+                refused = isinstance(error, RuntimeError) and not self._takes_no_more()
+                if not (refused and self._there):
+                    line.remove(job)
+                    raise
         return future
 
     def hurry(self, fn: Callable[..., Any]) -> None:
-        """The call that `fn` is a job of was stopped. The job has little left to do, so if it
-        still waits it now runs beside all others, and the call ends though each place and each
-        thread is held."""
+        """The call that `fn` is a job of was stopped. If the job still waits it now runs beside
+        all others, and the call ends though every place is held."""
         with self._lock:
-            job = next((job for job in self._waiting if job.fn == fn), None)
-            if job is None:
-                return
-            # As Python exits it starts no more threads, and the job waits for one there is.
-            with contextlib.suppress(RuntimeError):
-                self._threads_beside.submit(job.run)
-                self._waiting.remove(job)
+            for line in (self._going_on, self._starting):
+                job = next((job for job in line if job.fn == fn), None)
+                if job is not None:
+                    line.remove(job)
+                    self._ending.append(job)
+                    # As Python exits it starts no more threads, and the job waits for one there
+                    # is, as it does when the system refuses one.
+                    with contextlib.suppress(RuntimeError):
+                        self._see_to_those_waiting(time.monotonic())
+                    return
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         if cancel_futures:
             with self._lock:
-                waiting = list(self._waiting)
-                self._waiting.clear()
+                lines = (self._ending, self._going_on, self._starting)
+                waiting = [job for line in lines for job in line]
+                for line in lines:
+                    line.clear()
             for job in waiting:
                 if job.future.cancel():
                     job.future.set_running_or_notify_cancel()
+        self._is_shut_down = True
         self._threads.shutdown(wait, cancel_futures=cancel_futures)
-        self._threads_beside.shutdown(wait, cancel_futures=cancel_futures)
+
+    def _takes_no_more(self) -> bool:
+        """Whether the threads were shut down, or will be, since Python exits."""
+        return self._is_shut_down or process()._main_ended
 
     def _free(self, now: float) -> int:
         """How many places are free. The lock is held."""
         return self._places - sum(now - began < _LONG_S for began in self._began.values())
 
+    def _may_take_a_place(self) -> int:
+        """How many jobs wait that free places would let run. The lock is held."""
+        may_start = max(0, 2 * self._places - len(self._began))
+        return len(self._going_on) + min(len(self._starting), may_start)
+
     def _see_to_those_waiting(self, now: float) -> None:
         """Ask for a thread when a job waits that one could take now, or once another job leaves
         its place. The lock is held."""
-        if not self._waiting or self._asked == 2 * self._places:
+        if not (self._starting or self._going_on or self._ending):
             return
-        if self._free(now) > self._coming or not (self._watched or self._coming):
+        for_places = self._may_take_a_place()
+        free = max(0, self._free(now)) if for_places else 0
+        ready = min(len(self._ending), self._places - self._ends) + min(for_places, free)
+        watch = for_places and not free and not (self._watched or self._coming)
+        if ready > self._coming or watch:
             self._threads.submit(self._work)
-            self._asked += 1
             self._coming += 1
+
+    def _next_job(self, now: float) -> tuple[_Job, bool] | None:
+        """The job a thread may take now, and whether it runs in a place. The lock is held."""
+        if self._ending and self._ends < self._places:
+            return self._ending.popleft(), False
+        if not self._may_take_a_place() or self._free(now) <= 0:
+            return None
+        may_start = bool(self._starting) and len(self._began) < 2 * self._places
+        if may_start and (not self._going_on or self._went_ahead >= _MOST_AHEAD):
+            self._went_ahead = 0
+            return self._starting.popleft(), True
+        self._went_ahead = self._went_ahead + 1 if may_start else 0
+        return self._going_on.popleft(), True
 
     def _work(self) -> None:
         """Run jobs until none waits, or until none may start and another thread watches."""
         me = threading.get_ident()
         with self._lock:
+            self._there += 1
             # An interrupt may have left a thread uncounted as it was asked for. One counted that
-            # never comes would keep others from being asked for, so the counts err to this side.
+            # never comes would keep others from being asked for, so the count errs to this side.
             self._coming = max(0, self._coming - 1)
-        while True:
-            with self._lock:
-                self._began.pop(me, None)
-                now = time.monotonic()
-                left_at = None
-                if self._waiting and self._free(now) > 0:
-                    job = self._waiting.popleft()
-                    self._began[me] = now
-                    # As Python exits it starts no more threads, and those there are take the jobs
-                    # that wait. This one still runs the job it took.
-                    with contextlib.suppress(RuntimeError):
-                        self._see_to_those_waiting(now)
-                elif self._waiting and not self._watched:
-                    self._watched = True
-                    held = (b for b in self._began.values() if now - b < _LONG_S)
-                    left_at = min(held) + _LONG_S
-                else:
-                    self._asked = max(0, self._asked - 1)
-                    return
-            if left_at is not None:
-                time.sleep(max(0.0, left_at - now))
+        ending = False
+        try:
+            while True:
                 with self._lock:
-                    self._watched = False
-                continue
-            job.run()
-            # The next job may be long in coming, and this one holds what its call did.
-            del job
+                    self._began.pop(me, None)
+                    self._ends -= ending
+                    ending = False
+                    now = time.monotonic()
+                    left_at = None
+                    if (taken := self._next_job(now)) is not None:
+                        job, in_a_place = taken
+                        if in_a_place:
+                            self._began[me] = now
+                        else:
+                            ending = True
+                            self._ends += 1
+                        # The system or Python's exit may refuse a thread, and those there are
+                        # take the jobs that wait. This one still runs the job it took.
+                        with contextlib.suppress(RuntimeError):
+                            self._see_to_those_waiting(now)
+                    elif self._may_take_a_place() and not self._watched:
+                        self._watched = True
+                        held = (b for b in self._began.values() if now - b < _LONG_S)
+                        left_at = min(held) + _LONG_S
+                    else:
+                        self._there -= 1
+                        return
+                if left_at is not None:
+                    time.sleep(max(0.0, left_at - now))
+                    with self._lock:
+                        self._watched = False
+                    continue
+                job.run()
+                # The next job may be long in coming, and this one holds what its call did.
+                del job, taken
+        except BaseException:
+            # Another's code may raise in any thread it names, and this one ends then.
+            with self._lock:
+                self._there -= 1
+                self._began.pop(me, None)
+                self._ends -= ending
+            raise
 
 
-def hurry(pool: concurrent.futures.Executor, fn: Callable[..., Any]) -> None:
-    """Let `fn`, a job of a stopped call, wait for no place on `pool`. An executor of the caller's
-    own has its own order."""
+def run_at(
+    loop: asyncio.AbstractEventLoop,
+    pool: concurrent.futures.Executor,
+    stage: Stage,
+    fn: Callable[..., _T],
+    *args: Any,
+) -> asyncio.Future[_T]:
+    """Run `fn` on `pool`, a job that is at `stage` of its call. An executor of the caller's own
+    has its own order."""
+    if isinstance(pool, _Workers):
+        return asyncio.wrap_future(pool.submit_at(stage, fn, *args), loop=loop)
+    return loop.run_in_executor(pool, fn, *args)
+
+
+def hurry(pool: concurrent.futures.Executor | None, fn: Callable[..., Any]) -> None:
+    """Let `fn`, a job of a stopped call, wait for no place on `pool`."""
     if isinstance(pool, _Workers):
         pool.hurry(fn)
 
@@ -303,6 +400,10 @@ class _Process:
             if self._executor is None:
                 self._executor = _Workers(_default_async_places())
             return self._executor
+
+    def hurry(self, fn: Callable[..., Any]) -> None:
+        """Let `fn`, a job of a stopped call, wait for no place on the process's own pool."""
+        hurry(self._executor, fn)
 
     def front_door(
         self,

@@ -15,7 +15,7 @@ description = "The sandbox engine of wasiverse, on Wasmtime. A part of wasiverse
 
 [features]
 default = ["cranelift", "pooling", "cache", "os-fs"]
-cranelift = ["wasmtime/cranelift", "wasmtime/parallel-compilation"]
+cranelift = ["wasmtime/cranelift", "wasmtime/parallel-compilation", "dep:rayon-core"]
 pooling = ["wasmtime/pooling-allocator"]
 cache = []
 os-fs = ["wasiverse-wasi-p1/os-fs"]
@@ -38,6 +38,8 @@ toml = { workspace = true }
 sha2 = { workspace = true }
 blake3 = { workspace = true }
 flate2 = { workspace = true }
+# Wasmtime compiles on its threads, and one of them must never wait for a compile.
+rayon-core = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -46,6 +48,7 @@ libc = { workspace = true }
 windows-sys = { workspace = true }
 
 [dev-dependencies]
+rayon-core = { workspace = true }
 wat = { workspace = true }
 tempfile = { workspace = true }
 zip = { workspace = true }

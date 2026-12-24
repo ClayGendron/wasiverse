@@ -64,16 +64,24 @@ pub fn trap_signal_handlers() -> Vec<(&'static str, TrapHandler)> {
 
 /// Whether `e` says that this process, or the system, has as many files open as it may, which
 /// passes once some are closed.
-pub(crate) fn is_out_of_files(e: &io::Error) -> bool {
+pub fn is_out_of_files(e: &io::Error) -> bool {
     #[cfg(unix)]
-    {
-        matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
-    }
+    const CODES: [i32; 2] = [libc::EMFILE, libc::ENFILE];
+    // ERROR_TOO_MANY_OPEN_FILES.
     #[cfg(not(unix))]
-    {
-        let _ = e;
-        false
-    }
+    const CODES: [i32; 1] = [4];
+    e.get_ref().is_some_and(|told| told.is::<OutOfFiles>())
+        || e.raw_os_error().is_some_and(|code| CODES.contains(&code))
+}
+
+/// What could not be done for want of an open file.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}: this process has as many files open as it may")]
+struct OutOfFiles(String);
+
+/// The error for `what`, which could not be done for want of an open file.
+pub fn out_of_files(what: impl std::fmt::Display) -> io::Error {
+    io::Error::other(OutOfFiles(what.to_string()))
 }
 
 /// How many files this process may have open, on a system where a module compiled in memory holds
@@ -411,18 +419,19 @@ pub fn real_path(path: &Path) -> Option<PathBuf> {
 /// by a program may answer that a lock was taken without keeping it. On Linux and macOS the mark
 /// is this boot of this kernel, so a lock is trusted only by a process under the same kernel. On
 /// Windows the mark is empty when `folder` is on a fixed drive of this machine. `None` means no
-/// lock in `folder` can be trusted, so nothing there may be removed on a lock's word.
-pub fn lock_mark(folder: &Path) -> Option<String> {
+/// lock in `folder` can be trusted, so nothing there may be removed on a lock's word. An error
+/// means that no file is free to find out with.
+pub fn lock_mark(folder: &Path) -> io::Result<Option<String>> {
     #[cfg(unix)]
     {
         if !posix::keeps_locks(folder) {
-            return None;
+            return Ok(None);
         }
         posix::boot_id()
     }
     #[cfg(windows)]
     {
-        windows::on_fixed_drive(folder).then(String::new)
+        Ok(windows::on_fixed_drive(folder).then(String::new))
     }
 }
 
@@ -505,12 +514,16 @@ mod lock_mark_tests {
 
     #[test]
     fn a_lock_is_trusted_on_the_local_temporary_folder_and_on_no_other_kind_of_filesystem() {
-        assert!(lock_mark(&std::env::temp_dir()).is_some_and(|m| !m.is_empty()));
+        assert!(
+            lock_mark(&std::env::temp_dir())
+                .unwrap()
+                .is_some_and(|m| !m.is_empty())
+        );
         // A filesystem the kernel makes up, which keeps no lock a sweep could trust.
         #[cfg(target_vendor = "apple")]
         let other = Path::new("/dev");
         #[cfg(target_os = "linux")]
         let other = Path::new("/proc");
-        assert_eq!(lock_mark(other), None);
+        assert_eq!(lock_mark(other).unwrap(), None);
     }
 }
