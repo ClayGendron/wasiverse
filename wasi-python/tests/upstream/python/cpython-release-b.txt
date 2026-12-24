@@ -1,4 +1,6 @@
 test.test_compile.TestSpecifics.test_stack_overflow gated cpython-b
+test.test_configparser.MappingComplexityTestCase.test_clear_many_options gated cpython-b
+test.test_configparser.MappingComplexityTestCase.test_clear_many_sections gated cpython-b
 test.test_fstring.TestCase.test_many_fstrings_in_module gated cpython-b
 test.test_htmlparser.HTMLParserTestCase.test_eof_no_quadratic_complexity gated cpython-b
 test.test_htmlparser.HTMLParserTestCase.test_incremental_no_quadratic_complexity gated cpython-b

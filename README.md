@@ -108,7 +108,7 @@ Remaining examples on this page will be written in Python, but are also supporte
 
 | Program | What it is | Version | Download |
 |---|---|---|---|
-| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | 304.9 MiB |
+| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.3 | 305.0 MiB |
 | `js` | JavaScript and TypeScript on QuickJS-ng | 0.1.0 | 4.0 MiB |
 | `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | 26.7 MiB |
 | `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.5 MiB |

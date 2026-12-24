@@ -795,7 +795,7 @@ base_url = "https://example.invalid"
 [[programs]]
 name = "python"
 tier = 1
-version = "3.15.2"
+version = "3.15.3"
 license = "PSF-2.0"
 exec_model = "command"
 tools = false

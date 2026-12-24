@@ -5,7 +5,7 @@ SYNOPSIS
     python [OPTION]... [-c CODE | -m MODULE | FILE | -] [ARG]...
 
 DESCRIPTION
-    python is CPython 3.15.2 with its standard library and a set of
+    python is CPython 3.15.3 with its standard library and a set of
     packages built in, among them NumPy, pandas, SciPy, scikit-learn,
     statsmodels and Matplotlib. It runs FILE, the CODE given with -c,
     the MODULE given with -m, or the program read from standard input.

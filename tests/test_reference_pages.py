@@ -1319,7 +1319,7 @@ PLANTED = {
     "results": lambda: results_page_findings(
         _changed("results.md", "| `PROTOCOL` |", "| `PROTO` |"), record()
     ),
-    "programs": lambda: programs_page_findings(_changed("programs.md", "| 3.15.2 |", "| 3.15.1 |")),
+    "programs": lambda: programs_page_findings(_changed("programs.md", "| 3.15.3 |", "| 3.15.1 |")),
     "store": lambda: store_page_findings(_changed("store.md", "WASIVERSE_STORE", "WASIVERSE_SHOP")),
     "limits": lambda: defaults_findings(_changed("sandbox.md", "| 10,000 |", "| 20,000 |")),
     "protocol": lambda: protocol_findings(

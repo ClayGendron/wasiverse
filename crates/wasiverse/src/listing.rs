@@ -427,7 +427,7 @@ mod tests {
             p("Scikit_Learn", &["sklearn"]),
         ];
         let starts = imports_of(
-            "python 3.15.2\nx-host-features local-imports\nx-snapshot-package numpy numpy\n\
+            "python 3.15.3\nx-host-features local-imports\nx-snapshot-package numpy numpy\n\
              x-snapshot-package zlib zlib\n\
              x-snapshot-package scikit-learn sklearn sklearn.linear_model\n",
         );

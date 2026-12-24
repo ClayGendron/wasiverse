@@ -382,6 +382,53 @@ def test_a_memory_cap_below_the_programs_own_counts_no_fuel(artifacts_ready: Pat
     assert (done.exit_code, done.stopped, done.fuel_used) == (None, "memory limit exceeded", 0)
 
 
+# Each entity names the one before it ten times, and the first is empty: ten million references
+# that give no text at all.
+NESTED_ENTITIES = """
+from xml.parsers import expat
+nested = "".join(f'<!ENTITY e{i} "{f"&e{i - 1};" * 10}">' for i in range(1, 8))
+try:
+    expat.ParserCreate().Parse(f'<!DOCTYPE r [<!ENTITY e0 "">{nested}]><r>&e7;</r>', True)
+except expat.ExpatError as e:
+    print(expat.ErrorString(e.code))
+"""
+
+
+def test_a_small_xml_file_of_nested_entities_is_refused_before_it_expands(
+    artifacts_ready: Path,
+) -> None:
+    """An XML file of 426 bytes whose entities hold 40 million bytes of references once expanded is
+    refused before they are, in less than a billion units of fuel."""
+    done = _run(["-c", NESTED_ENTITIES], max_fuel=10**9)
+    refused = b"limit on input amplification factor (from DTD and entities) breached\n"
+    assert (done.exit_code, done.stopped, done.stdout) == (0, None, refused), done
+
+
+# The iterator moves the start of the bytearray's data to the middle of its block, then gives more
+# bytes than the rest of the block holds. The blocks around it belong to other objects.
+BYTES_PAST_A_BLOCK = """
+for size in (200, 264, 400, 480):
+    around = [b"n" * size for _ in range(4000)]
+    del around[::2]
+    b = bytearray()
+    def more_than_fits():
+        b.resize(size)
+        del b[: size // 2]
+        yield from b"A" * size
+    b.__init__(more_than_fits())
+    print(b == bytes(size // 2) + b"A" * size, all(n == b"n" * size for n in around))
+"""
+
+
+def test_a_bytearray_filled_by_an_iterator_that_changes_it_keeps_to_its_memory(
+    artifacts_ready: Path,
+) -> None:
+    """A bytearray filled from an iterator that resizes it holds every byte it was given, and the
+    objects beside it in memory keep theirs."""
+    done = _run(["-c", BYTES_PAST_A_BLOCK])
+    assert (done.exit_code, done.stopped, done.stdout) == (0, None, b"True True\n" * 4), done
+
+
 ONE_WRITE = "import os, sys\nn = os.write(1, b'x' * {size})\nsys.stderr.write(str(n))\n"
 
 

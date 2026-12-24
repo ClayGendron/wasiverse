@@ -50,11 +50,11 @@ mkdir -p "$N/src" "$P/lib/pkgconfig" "$P/include" "$N/site"
 CC=${CC:-cc}
 echo "host compiler: $("$CC" --version 2>&1 | head -n 1)"
 FLAGS="-O2 -ffp-contract=off -fPIC"
-for t in zlib-1.3.2.tar.gz freetype-2.14.3.tar.xz pixman-0.46.4.tar.xz libpng-1.6.59.tar.xz \
+for t in zlib-1.3.2.tar.gz freetype-2.15.0.tar.xz pixman-0.46.4.tar.xz libpng-1.6.59.tar.xz \
   cairo-1.18.6.tar.xz; do
   tar -xf "$(pinned "$t")" -C "$N/src"
 done
-for top in zlib-1.3.2 freetype-2.14.3 pixman-0.46.4 libpng-1.6.59 cairo-1.18.6; do
+for top in zlib-1.3.2 freetype-2.15.0 pixman-0.46.4 libpng-1.6.59 cairo-1.18.6; do
   sh "$HERE/scripts/steps/apply_patches.sh" "$N/src/$top" "$HERE/recipes/patches/$top" > /dev/null
 done
 
@@ -87,8 +87,8 @@ build() { # name, source tree, then its options
     -Db_staticpic=true "$@" > "$N/$name.log" 2>&1 || die "$name: meson setup failed (build/cairo-native/$name.log)"
 }
 # FreeType, with step 37's options.
-build freetype "$N/src/freetype-2.14.3" -Dzlib=system -Dpng=disabled -Dharfbuzz=disabled \
-  -Dbrotli=disabled -Dbzip2=disabled -Dmmap=disabled -Dtests=disabled
+build freetype "$N/src/freetype-2.15.0" -Dzlib=system -Dpng=disabled -Dharfbuzz=disabled \
+  -Dbrotli=disabled -Dbzip2=disabled -Dhvf=disabled -Dmmap=disabled -Dtests=disabled
 ninja -C "$N/freetype-build" >> "$N/freetype.log" 2>&1 && meson install -C "$N/freetype-build" --quiet \
   || die "freetype did not build (build/cairo-native/freetype.log)"
 # pixman and cairo, with step 39's options; pixman's constructor lines deleted as there.

@@ -4,7 +4,7 @@ wasiverse ships nine programs. Each is a command-line tool you may know, compile
 
 | Program | Also answers to | What it is | Version | License |
 |---|---|---|---|---|
-| `python` | `python3` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | PSF-2.0 and the packages' own |
+| `python` | `python3` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.3 | PSF-2.0 and the packages' own |
 | `js` | `node`, `bun`, `qjs` | JavaScript and TypeScript on QuickJS-ng, with SQLite | 0.1.0 | MIT, Apache-2.0, and public domain |
 | `perl` | | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | Artistic-1.0-Perl and Apache-2.0 |
 | `jq` | `jaq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | MIT |
@@ -26,7 +26,7 @@ Three programs, `python`, `js`, and `perl`, keep an interpreter alive across cal
 
 ## Python
 
-`python` is CPython 3.15.2 with its standard library and 90 packages. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program. Use it for data work, calculation, charts, and documents. It starts from a snapshot, the program's memory saved after the interpreter has started. Each run begins there and skips the start-up work.
+`python` is CPython 3.15.3 with its standard library and 90 packages. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program. Use it for data work, calculation, charts, and documents. It starts from a snapshot, the program's memory saved after the interpreter has started. Each run begins there and skips the start-up work.
 
 It differs from CPython on your machine in a few ways, such as one thread and no sockets. [How Python Differs Here](python-packages.md#how-python-differs-here) lists them.
 

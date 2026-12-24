@@ -1,7 +1,7 @@
 #!/bin/sh
 # Step 35: the C libraries behind four stdlib modules CPython's WASI build lacks, as static
 # archives for wasm32-wasip1 under build/stdlib-libs/: bzip2 1.0.8 (_bz2), liblzma from xz 5.8.4
-# (_lzma), SQLite 3.55.0 (_sqlite3) and libzstd from zstd 1.5.7 (_zstd). Each is unpacked from its
+# (_lzma), SQLite 3.55.0 (_sqlite3) and libzstd from zstd 1.6.0 (_zstd). Each is unpacked from its
 # pinned tarball and compiled outside its source tree, so the tree stays byte-identical to the
 # tarball.
 # Every option is written here, and every tool (clang, llvm-ar, xz's configure and make) runs in an
@@ -20,8 +20,8 @@ LIBDIR="$B/stdlib-libs"
 BZIP2_TGZ=$(pinned bzip2-1.0.8.tar.gz)
 XZ_TGZ=$(pinned xz-5.8.4.tar.gz)
 SQLITE_TGZ=$(pinned sqlite-autoconf-3550000.tar.gz)
-ZSTD_TGZ=$(pinned zstd-1.5.7.tar.gz)
-remove "$B/bzip2-1.0.8" "$B/xz-5.8.4" "$B/sqlite-autoconf-3550000" "$B/zstd-1.5.7" \
+ZSTD_TGZ=$(pinned zstd-1.6.0.tar.gz)
+remove "$B/bzip2-1.0.8" "$B/xz-5.8.4" "$B/sqlite-autoconf-3550000" "$B/zstd-1.6.0" \
   "$B/bzip2-build" "$B/xz-build" "$B/sqlite-build" "$B/zstd-build" "$LIBDIR"
 mkdir -p "$LIBDIR/include" "$LIBDIR/lib"
 
@@ -62,7 +62,7 @@ cd "$HERE"
 # THREADSAFE=0 and OMIT_LOAD_EXTENSION, leaves out mmap and WAL's shared memory, and locks with a
 # directory beside the database; the first three are named again so the command says what the
 # build is. The ENABLE_ options are the native host Python's SQLite feature set
-# (python-build-standalone 3.15.2's `PRAGMA compile_options`, 3.15.0's the same), so results
+# (python-build-standalone 3.15.3's `PRAGMA compile_options`, 3.15.0's the same), so results
 # compare with native. Temporary tables and a large sort go to a file, as in the native build, and
 # a carried patch keeps them in memory for a program that has no folder to write one in.
 tar -xzf "$SQLITE_TGZ" -C "$B"
@@ -89,12 +89,12 @@ cp "$B/sqlite-autoconf-3550000/sqlite3.h" "$B/sqlite-autoconf-3550000/sqlite3ext
 # qhull's is. zstd's error macros can name __FILE__, so the build folder is mapped to a fixed name.
 # The file count is pinned: a release that adds or drops a file stops here, named.
 tar -xzf "$ZSTD_TGZ" -C "$B"
-patch_tree "$B/zstd-1.5.7"
+patch_tree "$B/zstd-1.6.0"
 mkdir -p "$B/zstd-build"
-ZSTD_LIB="$B/zstd-1.5.7/lib"
+ZSTD_LIB="$B/zstd-1.6.0/lib"
 ZSTD_FILES=$(cd "$ZSTD_LIB" && ls common/*.c compress/*.c decompress/*.c dictBuilder/*.c | sort)
 n=$(printf '%s\n' $ZSTD_FILES | wc -l | tr -d ' ')
-[ "$n" -eq 30 ] || die "zstd 1.5.7's lib/ has $n C files in its four parts, not 30"
+[ "$n" -eq 30 ] || die "zstd 1.6.0's lib/ has $n C files in its four parts, not 30"
 dup=$(printf '%s\n' $ZSTD_FILES | sed 's#.*/##' | sort | uniq -d)
 [ -z "$dup" ] || die "two zstd files share an object name: $dup"
 ZSTD_OBJS=""

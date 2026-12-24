@@ -45,7 +45,7 @@ def tree(tmp_path: Path) -> Path:
     files[advisories.SUMS] = (
         "00  serde_core-1.0.229.crate\n00  wasi-0.14.2+wasi-0.2.4.crate\n"
         "00  markdown_it_py-4.3.0-py3-none-any.whl\n00  pillow-13.0.0.tar.gz\n"
-        "00  Python-3.15.2.tar.xz\n00  spdx-31ba1a50-MIT.txt\n"
+        "00  Python-3.15.3.tar.xz\n00  spdx-31ba1a50-MIT.txt\n"
     )
     files[advisories.ACCEPTED] = "# none\n"
     for name, text in files.items():
@@ -70,7 +70,7 @@ def test_every_package_a_file_names_is_asked_about_and_none_of_our_own(tree: Pat
         "markdown_it_py@4.3.0",
         "maturin@1.9.4",
         "pillow@13.0.0",
-        "python@3.15.2",
+        "python@3.15.3",
         "ruff@0.14.1",
         "ziglang@0.15.2",
     ]

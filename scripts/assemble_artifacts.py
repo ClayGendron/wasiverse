@@ -33,7 +33,7 @@ PACKAGES = {
     "bzip2": "1.0.8",
     "xz": "5.8.4",
     "sqlite-autoconf": "3550000",  # SQLite 3.55.0, named as its pin names it
-    "zstd": "1.5.7",  # libzstd, linked into _zstd
+    "zstd": "1.6.0",  # libzstd, linked into _zstd
     "python-dateutil": "2.9.0.post0",
     "tzdata": "2026.6",
     "six": "1.17.0",
@@ -44,7 +44,7 @@ PACKAGES = {
     "matplotlib": "3.11.2",
     "pillow": "13.0.0",
     "kiwisolver": "1.5.1",
-    "freetype": "2.14.3",
+    "freetype": "2.15.0",
     "harfbuzz": "14.1.0",
     "sheenbidi": "3.0.0",
     "libraqm": "0.10.5",
@@ -1819,16 +1819,16 @@ def main() -> None:
         "zstd": [
             (
                 "zstd LICENSE (BSD-3-Clause, the side of its dual licence this set takes)",
-                (b / "zstd-1.5.7" / "LICENSE").read_bytes(),
+                (b / "zstd-1.6.0" / "LICENSE").read_bytes(),
             ),
             (
                 "zstd lib/dictBuilder/divsufsort.c (libdivsufsort-lite), its head comment",
-                head_notice(b / "zstd-1.5.7" / "lib" / "dictBuilder" / "divsufsort.c", ZSTD_MIT),
+                head_notice(b / "zstd-1.6.0" / "lib" / "dictBuilder" / "divsufsort.c", ZSTD_MIT),
             ),
         ],
         # FreeType's BDF and PCF drivers are built, so their notices ship.
         "freetype": [
-            (f"FreeType {n}", (b / "freetype-2.14.3" / n).read_bytes())
+            (f"FreeType {n}", (b / "freetype-2.15.0" / n).read_bytes())
             for n in ("LICENSE.TXT", "docs/FTL.TXT", "src/bdf/README", "src/pcf/README")
         ],
         "harfbuzz": [

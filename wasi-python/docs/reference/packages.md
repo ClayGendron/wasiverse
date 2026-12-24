@@ -6,11 +6,11 @@ Every package here is pinned to one version. The set carries one version of each
 
 ## The interpreter
 
-CPython 3.15.2, built for `wasm32-wasip1`. `python.wasm -V` prints the version, then a line of the platform's facts:
+CPython 3.15.3, built for `wasm32-wasip1`. `python.wasm -V` prints the version, then a line of the platform's facts:
 
 > (wasm32-wasip1: numpy's default integer is 32-bit; no threads; no ctypes, mmap, sockets, ssl or scipy.odr; compute about 1.3 to 2.3 times slower than native)
 
-`zlib`, `bz2`, `lzma`, `compression.zstd` and `sqlite3` are built in, over zlib, bzip2 1.0.8, liblzma from xz 5.8.4, libzstd 1.5.7 and SQLite 3.55.0. `bz2`, `lzma`, `compression.zstd` and `tarfile`'s `bz2`, `xz` and `zst` modes write the same bytes as native Python. `zipfile`'s `ZIP_ZSTANDARD`, `shutil`'s `zstdtar` format and pandas' `compression="zstd"` work. `sqlite3` has native's feature set: FTS3/4/5, R-tree, Geopoly, math functions, dbstat and percentile.
+`zlib`, `bz2`, `lzma`, `compression.zstd` and `sqlite3` are built in, over zlib, bzip2 1.0.8, liblzma from xz 5.8.4, libzstd 1.6.0 and SQLite 3.55.0. `bz2`, `lzma`, `compression.zstd` and `tarfile`'s `bz2`, `xz` and `zst` modes write the same bytes as native Python. `zipfile`'s `ZIP_ZSTANDARD`, `shutil`'s `zstdtar` format and pandas' `compression="zstd"` work. `sqlite3` has native's feature set: FTS3/4/5, R-tree, Geopoly, math functions, dbstat and percentile.
 
 ## Compiled packages
 
@@ -21,7 +21,7 @@ CPython 3.15.2, built for `wasm32-wasip1`. `python.wasm -V` prints the version, 
 | scipy | 1.18.1 | Everything but `scipy.odr`: `linalg`, `sparse`, `optimize` (HiGHS's `linprog` and `milp`), `integrate`, `interpolate`, `signal`, `fft`, `special`, `stats`, `spatial`, `ndimage`, `cluster`, `io` and the rest. It runs on one thread. |
 | scikit-learn | 1.9.1 | Every public submodule, and its six bundled datasets. It runs serially, with the same answers. |
 | statsmodels | 0.15.0 | Every public submodule, `statsmodels.api` and `statsmodels.formula.api` included, with formulaic 1.2.2 (with interface-meta 2.0.1 and wrapt 2.5.2) as a second formula engine. Sixteen public-domain datasets ship. |
-| matplotlib | 3.11.2 | The Agg backend. PNG, JPEG, PDF, PS, EPS and SVG save. Contours through contourpy 1.4.0, and Delaunay triangulations through qhull 8.0.2. Text through FreeType 2.14.3, HarfBuzz 14.1.0, SheenBidi 3.0.0 and libraqm 0.10.5. See [matplotlib](../how-to/matplotlib.md). |
+| matplotlib | 3.11.2 | The Agg backend. PNG, JPEG, PDF, PS, EPS and SVG save. Contours through contourpy 1.4.0, and Delaunay triangulations through qhull 8.0.2. Text through FreeType 2.15.0, HarfBuzz 14.1.0, SheenBidi 3.0.0 and libraqm 0.10.5. See [matplotlib](../how-to/matplotlib.md). |
 | Pillow | 13.0.0 | Its core, with zlib and libjpeg-turbo 3.2.0: PNG and JPEG (and MPO) read and write; WebP, TIFF's compressions and JPEG 2000 do not. This software is based in part on the work of the Independent JPEG Group. |
 | kiwisolver | 1.5.1 | Built in, as one of matplotlib's dependencies. |
 | contourpy | 1.4.0 | Contours for matplotlib. Its threaded algorithm runs on one thread. |
@@ -165,4 +165,4 @@ The list is the runtime's. A package a grant adds through `import_path=` is not 
 
 ## In one line
 
-CPython 3.15.2 with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml, regex, pydantic-core, rpds-py and python-calamine compiled in, and thirty pure-Python packages plus pydantic, jsonschema, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG, imageio, plotly, altair and fpdf2 in the zip, each at one pinned version.
+CPython 3.15.3 with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml, regex, pydantic-core, rpds-py and python-calamine compiled in, and thirty pure-Python packages plus pydantic, jsonschema, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG, imageio, plotly, altair and fpdf2 in the zip, each at one pinned version.

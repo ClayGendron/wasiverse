@@ -35,7 +35,7 @@ from buildcheck import notices  # noqa: E402
 # A MANIFEST of four packages, two of them named as their pins name them, and the one crate
 # the set links into Rust's own notice. Every set links Rust, so every MANIFEST lists a crate.
 MANIFEST = (
-    "python 3.15.2\npackage numpy 2.5.4\npackage sqlite-autoconf 3550000\npackage tqdm 4.70.1\n"
+    "python 3.15.3\npackage numpy 2.5.4\npackage sqlite-autoconf 3550000\npackage tqdm 4.70.1\n"
     "package rust-std 1.100.0\nx-rust 1.100.0 panic=unwind\nx-rust-crate cfg-if 1.0.4 rust\n"
 )
 
@@ -136,7 +136,7 @@ def test_what_a_python_sets_notices_lack_is_named(broken: str) -> None:
 @pytest.mark.parametrize(
     ("manifest", "error"),
     [
-        ("python 3.15.2\n", "the MANIFEST lists no package"),
+        ("python 3.15.3\n", "the MANIFEST lists no package"),
         (
             MANIFEST + "package scipy 1.18.1 extra\n",
             "MANIFEST line 8 is no package line: 'package scipy 1.18.1 extra'",

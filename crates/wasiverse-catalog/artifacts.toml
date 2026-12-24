@@ -7,7 +7,7 @@ base_url = "https://github.com/ClayGendron/wasiverse/releases/download"
 name = "python"
 aliases = ["python3"]
 tier = 1
-version = "3.15.2"
+version = "3.15.3"
 license = "PSF-2.0 AND permissive-notices"
 exec_model = "reactor"
 tools = true
@@ -16,7 +16,7 @@ snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "Statically linked CPython 3.15 with NumPy, Pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and office packages."
 manuals = { "python" = "python.txt", "python3" = "python.txt" }
-manual_sha256 = { "python.txt" = "c781dee1e328805c0a7f5bfc349d2bf260dda6d096948d1d5778e8a452ec1928" }
+manual_sha256 = { "python.txt" = "26a19bde5cca80a43bcdf4093acaf00134260a2259a31322bd611af156ba811e" }
 
 [[programs.files]]
 role = "snapshot"
