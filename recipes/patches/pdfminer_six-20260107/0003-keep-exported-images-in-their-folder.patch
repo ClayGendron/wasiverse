@@ -1,0 +1,51 @@
+diff --git a/pdfminer/image.py b/pdfminer/image.py
+index 7d98620..f43e08d 100644
+--- a/pdfminer/image.py
++++ b/pdfminer/image.py
+@@ -283,12 +283,42 @@ class ImageWriter:
+                 return True
+         return False
+ 
++    @staticmethod
++    def _sanitize_name(name: str) -> str:
++        # The image name comes from the PDF (the XObject name in a content
++        # stream) and must not be able to steer the output path outside
++        # outdir. Keep only the final path component and drop separators,
++        # parent references and NUL bytes.
++        cleaned = name.replace("\\", "/").replace("\0", "")
++        stem = os.path.basename(cleaned).strip()
++        if not stem or stem in (os.curdir, os.pardir):
++            stem = "image"
++        return stem
++
++    @staticmethod
++    def _sanitize_ext(ext: str) -> str:
++        # The extension is built from values that also come from the PDF
++        # (image.bits and image.srcsize, read with get_any and not type
++        # checked), so it gets the same treatment as the name. basename is
++        # not usable here because it would eat the leading dot.
++        return ext.replace("\\", "/").replace("/", "_").replace("\0", "")
++
++    def _path_in_outdir(self, name: str) -> str:
++        """Join name onto outdir and refuse anything that is not directly in it."""
++        outdir = os.path.realpath(self.outdir)
++        path = os.path.realpath(os.path.join(outdir, name))
++        if os.path.dirname(path) != outdir:
++            raise PDFValueError(f"Image name {name!r} escapes the output directory")
++        return path
++
+     def _create_unique_image_name(self, image: LTImage, ext: str) -> tuple[str, str]:
+-        name = image.name + ext
+-        path = os.path.join(self.outdir, name)
++        stem = self._sanitize_name(image.name)
++        ext = self._sanitize_ext(ext)
++        name = stem + ext
++        path = self._path_in_outdir(name)
+         img_index = 0
+         while os.path.exists(path):
+-            name = f"{image.name}.{img_index}{ext}"
+-            path = os.path.join(self.outdir, name)
++            name = f"{stem}.{img_index}{ext}"
++            path = self._path_in_outdir(name)
+             img_index += 1
+         return name, path

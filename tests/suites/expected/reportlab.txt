@@ -5,9 +5,6 @@ tests/test_platypus_paragraphs.py::ParagraphCorners::test_lele_img
 tests/test_platypus_paragraphs.py::ParagraphSplitTestCase::test0
 tests/test_platypus_paragraphs.py::ParagraphSplitTestCase::test1
 
-[reportlab-r/no-font-folder]
-tests/test_lib_utils.py::ImporterTestCase::test16
-
 [reportlab-r/importlib-module-names]
 tests/test_platypus_programming.py::PlatypusProgrammingTestCase::test2
 

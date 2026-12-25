@@ -6,7 +6,7 @@ package = "reportlab"
 driver = "package"
 grant = "/upstream-reportlab"
 test_source = true
-wheel = "reportlab-5.0.1-py3-none-any.whl"
+wheel = "reportlab-5.2.0-py3-none-any.whl"
 budget = 232_000_000_000
 stage_folders = ["tests"]
 extra_sys_path = ["."]
@@ -19,6 +19,7 @@ reason = "reportlab's own runner sets its output folder; its tests otherwise wri
 
 [tie_skips]
 "reportlab/lib/extformat.py" = "the wheel's build writes it; the sdist has no copy"
+"reportlab/lib/fontfinder.py" = "reportlab removed it, and the sdist has no copy; the wheel still holds it, and the product's zip leaves it out"
 
 [groups.reportlab-smoke]
 paths = ["tests/test_pdfgen_general.py", "tests/test_platypus_paragraphs.py"]
@@ -84,7 +85,7 @@ closes_with = "docs/reference/limitations.md"
 id = "reportlab-fonts-not-shipped-error"
 group = "reportlab-r"
 outcome = "error"
-match = "Can't open file \\\"Vera\\.ttf\\\"|KeyError: 'DarkGardenMK'|unknown encoding: EncodingWithoutVowels"
+match = "Can't open file \\\"Vera\\.ttf\\\"|no afm found for faceName='DarkGardenMK'|unknown encoding: EncodingWithoutVowels"
 reason = "the product's zip leaves reportlab's fonts out (spec 042), and the test opens one of them (Vera, DarkGardenMK, or the encoding its font file defines)"
 closes_with = "context/specifications/042-seaborn-and-reportlab.md"
 
@@ -92,7 +93,7 @@ closes_with = "context/specifications/042-seaborn-and-reportlab.md"
 id = "reportlab-fonts-not-shipped"
 group = "reportlab-r"
 outcome = "failed"
-match = "Can't open file \\\"Vera\\.ttf\\\"|KeyError: 'DarkGardenMK'|unknown encoding: EncodingWithoutVowels"
+match = "Can't open file \\\"Vera\\.ttf\\\"|no afm found for faceName='DarkGardenMK'|unknown encoding: EncodingWithoutVowels"
 reason = "the product's zip leaves reportlab's fonts out (spec 042), and the test opens one of them (Vera, DarkGardenMK, or the encoding its font file defines)"
 closes_with = "context/specifications/042-seaborn-and-reportlab.md"
 

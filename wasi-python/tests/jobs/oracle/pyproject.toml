@@ -78,7 +78,7 @@ dependencies = [
     # nothing is built on the host. seaborn's wheel holds the package its sdist (the guest's pin)
     # holds, byte for byte; reportlab's keeps its fonts natively, which neither job uses.
     "seaborn==0.13.2",
-    "reportlab==5.0.1",
+    "reportlab==5.2.0",
     # statsmodels and its formula engine at the guest's pins (Decision 12); wrapt as the
     # guest's own pure wheel (below), so both run the same wrapt code.
     "statsmodels==0.15.0",
