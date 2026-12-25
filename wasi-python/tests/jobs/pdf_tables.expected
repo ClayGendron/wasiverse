@@ -1,4 +1,4 @@
-versions pdfplumber=0.11.10 pdfminer.six=20260107 reportlab=5.0.1
+versions pdfplumber=0.11.10 pdfminer.six=20260107 reportlab=5.2.0
 report 6032 59d6da0ec5ebbfa4
 pages 2 Quarterly units
 page 1 419.5276 595.2756

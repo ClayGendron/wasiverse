@@ -38,7 +38,9 @@
 # staged beside tier A's, its METADATA its PKG-INFO; reportlab's wheel, without its fonts (their
 # licences are not approved, and reportlab cannot read them from a zip) and, until a
 # later change ships it with Tyler C. Sarna's acknowledgement, without its barcode folder,
-# both by the same --drop; and one empty stand-in packed twice at the zip's top, as
+# and without lib/fontfinder.py, which loads its cache from the temporary folder as a pickle:
+# reportlab removed the module, and its 5.2.0 wheel still holds it where its sdist does not; all
+# three by the same --drop; and one empty stand-in packed twice at the zip's top, as
 # reportlab_mods.py and reportlab_settings.py, which reportlab imports before it would run
 # ~/.reportlab_mods or ~/.reportlab_settings from the home folder as code, so it runs neither.
 # statsmodels: its package as step 59 staged it from the
@@ -281,7 +283,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned cloudpickle-3.1.2-py3-none-any.whl)" \
   --wheel "$(pinned threadpoolctl-3.7.0-py3-none-any.whl)" \
   --wheel "$(pinned narwhals-2.27.1-py3-none-any.whl)" \
-  --wheel "$(pinned reportlab-5.0.1-py3-none-any.whl)" \
+  --wheel "$(pinned reportlab-5.2.0-py3-none-any.whl)" \
   --wheel "$(pinned formulaic-1.2.2-py3-none-any.whl)" \
   --wheel "$(pinned interface_meta-2.0.1-py3-none-any.whl)" \
   --wheel "$(pinned wrapt-2.5.2-py3-none-any.whl)" \
@@ -342,6 +344,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --drop sklearn/datasets/images \
   --drop reportlab/fonts \
   --drop reportlab/graphics/barcode \
+  --drop reportlab/lib/fontfinder.py \
   --keep statsmodels/datasets/cancer=__init__.py,data.py \
   --keep statsmodels/datasets/ccard=__init__.py,data.py \
   --keep statsmodels/datasets/china_smoking=__init__.py,data.py \

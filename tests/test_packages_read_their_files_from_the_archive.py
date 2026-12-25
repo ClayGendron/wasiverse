@@ -237,6 +237,11 @@ try:
     out["qr"] = "imported"
 except ModuleNotFoundError:
     out["qr"] = "ModuleNotFoundError"
+try:
+    from reportlab.lib import fontfinder
+    out["fontfinder"] = "imported"
+except ImportError:
+    out["fontfinder"] = "ImportError"
 from reportlab.pdfgen import canvas
 buf = io.BytesIO()
 c = canvas.Canvas(buf, invariant=1)
@@ -263,7 +268,8 @@ RL_ACCEL = [
 def test_reportlab_runs_its_pure_python_paths(artifacts_ready: Path) -> None:
     """reportlab runs without `_rl_accel` (all eleven of its functions are the Python ones), has
     no bitmap renderer (renderPM needs rlPyCairo), carries none of its own fonts (its bundled
-    `Vera.ttf` raises TTFError), has no barcode modules, and writes a PDF in memory."""
+    `Vera.ttf` raises TTFError), has no barcode modules, has no `fontfinder`,
+    which loads a pickle from the temporary folder, and writes a PDF in memory."""
     assert python_json(REPORTLAB) == {
         "_rl_accel": "ModuleNotFoundError",
         "c funcs": [],
@@ -272,6 +278,7 @@ def test_reportlab_runs_its_pure_python_paths(artifacts_ready: Path) -> None:
         "font members": [],
         "Vera": "TTFError",
         "qr": "ModuleNotFoundError",
+        "fontfinder": "ImportError",
         "pdf": "%PDF-",
     }
 
