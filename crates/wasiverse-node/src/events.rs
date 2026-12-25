@@ -2,7 +2,9 @@
 //! A step's event as JavaScript reads it, JavaScript's answer as the library takes it, and how
 //! a run ended.
 
-use crate::convert::{MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, invalid, js_count, text};
+use crate::convert::{MAX_JS_SAFE_INTEGER, b64_decode, invalid, js_count, text};
+use napi::bindgen_prelude::{Buffer, FromNapiValue};
+use napi::{Env, JsObject};
 use serde_json::{Value, json};
 use wasiverse::results::{Display, DisplayData};
 use wasiverse::tools::{ToolCall, ToolRecord, Value as ToolValue};
@@ -109,13 +111,74 @@ fn untagged(v: ToolValue) -> Result<ToolValue, Error> {
     })
 }
 
+/// What a step came to, on its way to JavaScript: its fields, and its bytes beside them, each a
+/// Buffer there. A file write's go into its request. Any other field that holds bytes names them
+/// by their place in the event's `buffers`.
+pub struct Message {
+    pub fields: Value,
+    pub write: Option<Vec<u8>>,
+    pub buffers: Vec<Vec<u8>>,
+}
+
+/// Keep `bytes` beside the fields, and give their place.
+fn beside(buffers: &mut Vec<Vec<u8>>, bytes: Vec<u8>) -> usize {
+    buffers.push(bytes);
+    buffers.len() - 1
+}
+
+/// A Buffer with memory of its own that holds `bytes`. One over this memory would be freed by a
+/// callback of Node's event loop, which a blocking run never lets turn.
+fn own_buffer(env: &Env, bytes: Vec<u8>) -> napi::Result<Buffer> {
+    if bytes.is_empty() {
+        return Ok(Buffer::from(bytes));
+    }
+    Buffer::from_unknown(env.create_buffer_copy(bytes)?.into_unknown())
+}
+
+impl Message {
+    fn of(fields: Value, buffers: Vec<Vec<u8>>) -> Self {
+        Self {
+            fields,
+            write: None,
+            buffers,
+        }
+    }
+
+    /// The object JavaScript is handed.
+    pub fn into_object(self, env: &Env) -> napi::Result<JsObject> {
+        let mut holder = env.create_object()?;
+        holder.set("event", self.fields)?;
+        let mut event: JsObject = holder.get_named_property("event")?;
+        if !self.buffers.is_empty() {
+            let buffers = self.buffers.into_iter().map(|b| own_buffer(env, b));
+            event.set("buffers", buffers.collect::<napi::Result<Vec<_>>>()?)?;
+        }
+        if let Some(data) = self.write {
+            let request: JsObject = event.get_named_property("request")?;
+            let mut write: JsObject = request.get_named_property("Write")?;
+            write.set("data", own_buffer(env, data)?)?;
+        }
+        Ok(event)
+    }
+}
+
 /// A file event as JavaScript reads it: the mount's name and the request.
-pub fn file_event_json(mount: &str, request: &FsRequest) -> Value {
-    json!({
+pub fn file_event(mount: &str, mut request: FsRequest) -> Message {
+    let write = match &mut request {
+        FsRequest::Write { data, .. } => Some(std::mem::take(data)),
+        _ => None,
+    };
+    let request = serde_json::to_value(&request).unwrap_or(Value::Null);
+    let fields = json!({
         "kind": "file",
         "mount": mount,
-        "request": one_type_a_field(serde_json::to_value(request).unwrap_or(Value::Null), false),
-    })
+        "request": one_type_a_field(request, false),
+    });
+    Message {
+        fields,
+        write,
+        buffers: Vec::new(),
+    }
 }
 
 /// A count as `{"$bigint": "<digits>"}`, which JavaScript reads as a BigInt.
@@ -125,10 +188,8 @@ fn big(n: u64) -> Value {
 
 /// `v` with each field of one type whatever its size. A time in nanoseconds, the value of a
 /// `TimestampNs`, is always tagged as a BigInt. Any other count is a number up to 2^53 - 1, held
-/// as a float past 2^32 - 1, and tagged past 2^53 - 1, which JavaScript refuses before a provider
-/// sees it. A step hands JavaScript an integer up to 2^53 - 1 as a number, but a close hands the
-/// event over through the bridge's serializer, which makes a BigInt of any integer past
-/// 2^32 - 1; a float is a number in both, and a tag a BigInt in both.
+/// as a float past 2^32 - 1, which the bridge always makes a number, and tagged past 2^53 - 1,
+/// which JavaScript refuses before a provider sees it.
 fn one_type_a_field(v: Value, time: bool) -> Value {
     match v {
         Value::Number(n) => match n.as_u64() {
@@ -157,27 +218,34 @@ fn one_type_a_field(v: Value, time: bool) -> Value {
 }
 
 /// What a step came to, for JavaScript.
-pub fn next_json(next: Next) -> Value {
-    match next {
-        Next::Done(done) => json!({ "kind": "done", "result": completed_json(done) }),
-        Next::Event(event) => event_json(event),
-    }
+pub fn message_of(next: Next) -> Message {
+    let mut buffers = Vec::new();
+    let fields = match next {
+        Next::Done(done) => {
+            json!({ "kind": "done", "result": completed_json(done, &mut buffers) })
+        }
+        Next::Event(Event::File { mount, request, .. }) => return file_event(&mount, request),
+        Next::Event(event) => event_json(event, &mut buffers),
+    };
+    Message::of(fields, buffers)
 }
 
-fn event_json(event: Event) -> Value {
+fn event_json(event: Event, buffers: &mut Vec<Vec<u8>>) -> Value {
     match event {
         Event::Output(chunk) => json!({
             "kind": "output",
             "stream": stream_name(chunk.stream),
-            "bytesB64": b64_encode(&chunk.data),
+            "bytes": beside(buffers, chunk.data),
             "truncated": chunk.truncated,
         }),
         Event::HostCall { request, .. } => {
-            json!({ "kind": "raw", "requestB64": b64_encode(&request) })
+            json!({ "kind": "raw", "request": beside(buffers, request) })
         }
-        Event::File { mount, request, .. } => file_event_json(&mount, &request),
         Event::Gate { call, .. } => json!({ "kind": "gate", "call": call_json(&call) }),
         Event::Tool { call, .. } => json!({ "kind": "tool", "call": call_json(&call) }),
+        Event::Sleep { duration, .. } => {
+            json!({ "kind": "sleep", "ms": duration.as_secs_f64() * 1000.0 })
+        }
         _ => json!({ "kind": "unknown" }),
     }
 }
@@ -194,7 +262,7 @@ fn refusal(e: &Value) -> Error {
 }
 
 /// `v` with each number a file reply may hold read as an integer. Every number in a reply is a
-/// count from 0 to 2^64 - 1 (a byte of a read from 0 to 255). A whole JavaScript number up to
+/// count from 0 to 2^64 - 1. A whole JavaScript number up to
 /// 2^53 - 1 is exact, and the bridge reads one past 32 bits as a float, so it is made an integer
 /// here. A larger count comes as a BigInt, which the library sends as `{"$bigint": "<digits>"}`.
 /// Anything else, a fraction, a number past 2^53 - 1, a negative, or digits past 2^64 - 1, is
@@ -247,10 +315,8 @@ fn handle_a_number_holds(reply: FsReply) -> Result<FsReply, FsError> {
 /// JavaScript's answer to the event that waits.
 pub fn answer_of(a: &Value) -> napi::Result<Answer> {
     match text(a, "kind") {
-        Some("raw") => Ok(Answer::HostCall(match text(a, "responseB64") {
-            Some(b64) => Some(b64_decode(b64)?),
-            None => None,
-        })),
+        // An answer with bytes comes as them alone, so one in text says there are none.
+        Some("raw") => Ok(Answer::HostCall(None)),
         Some("file") => {
             if let Some(err) = a.get("error").filter(|v| !v.is_null()) {
                 // A mount's answer that cannot be read is the mount's fault. It ends the call it
@@ -321,16 +387,15 @@ fn record_json(r: &ToolRecord) -> Value {
     })
 }
 
-/// How a run or a turn ended, for JavaScript.
-/// A display as JavaScript builds its `Display` from: `image/png` as base64.
-fn display_json(d: &Display) -> Value {
+/// A display as JavaScript builds its `Display` from, `image/png` as bytes.
+fn display_json(d: Display, buffers: &mut Vec<Vec<u8>>) -> Value {
     let data: Vec<Value> = d
         .data
-        .iter()
+        .into_iter()
         // A kind of content this binding does not know yet is left out.
         .filter_map(|(mime, content)| match content {
             DisplayData::Text(t) => Some(json!([mime, { "text": t }])),
-            DisplayData::Bytes(b) => Some(json!([mime, { "b64": b64_encode(b) }])),
+            DisplayData::Bytes(b) => Some(json!([mime, { "bytes": beside(buffers, b) }])),
             _ => None,
         })
         .collect();
@@ -342,20 +407,26 @@ fn display_json(d: &Display) -> Value {
     })
 }
 
-pub fn completed_json(c: Completed) -> Value {
+/// How a run or a turn ended, for JavaScript.
+pub fn completed_json(c: Completed, buffers: &mut Vec<Vec<u8>>) -> Value {
+    let displays: Vec<Value> = c
+        .displays
+        .into_iter()
+        .map(|d| display_json(d, buffers))
+        .collect();
     let truncated: Vec<&str> = c.truncated.iter().map(|s| stream_name(*s)).collect();
     json!({
         "exitCode": c.exit_code,
         "stopped": c.stopped.as_ref().map(wasiverse::StopReason::as_str),
-        "stdoutB64": b64_encode(&c.stdout),
-        "stderrB64": b64_encode(&c.stderr),
+        "stdout": beside(buffers, c.stdout),
+        "stderr": beside(buffers, c.stderr),
         "fuelUsed": c.fuel_used.map(js_count),
         "truncated": truncated,
         "snapshotMemorySha256": c.snapshot_memory_sha256,
         "files": serde_json::to_value(&c.files).unwrap_or(Value::Null),
         "tools": c.tools.as_ref().map(record_json),
-        "value": c.value.as_ref().map(display_json),
-        "displays": c.displays.iter().map(display_json).collect::<Vec<_>>(),
+        "value": c.value.map(|d| display_json(d, buffers)),
+        "displays": displays,
         "displaysTruncated": c.displays_truncated,
         "peakMemoryBytes": js_count(c.peak_memory_bytes as u64),
     })
@@ -370,9 +441,13 @@ mod tests {
             .unwrap()
     }
 
-    /// A count from 2^32 to 2^53 - 1 is a float in a file event, so the bridge's serializer, which
-    /// a close uses, makes it a number as a step does. A smaller one is an integer, which is a
-    /// number either way, and a larger one is tagged, which JavaScript reads as a BigInt.
+    fn file_event_json(mount: &str, request: &FsRequest) -> Value {
+        file_event(mount, request.clone()).fields
+    }
+
+    /// A count from 2^32 to 2^53 - 1 is a float in a file event, which the bridge always makes a
+    /// number. A smaller one is an integer, which is a number too, and a larger one is tagged,
+    /// which JavaScript reads as a BigInt.
     #[test]
     fn a_count_past_32_bits_that_a_number_holds_is_a_float_in_a_file_event() {
         let cases = [
@@ -443,12 +518,20 @@ mod tests {
             let event = file_event_json("/m", &request(under));
             assert!(event["request"].pointer(at).unwrap().is_f64(), "{at}");
         }
-        let write = file_event_json(
-            "/m",
-            &request(json!({"Write": {"mount_id": 0, "handle": 1,
-            "target": "Append", "data": [0, 255]}})),
-        );
-        assert_eq!(write["request"]["Write"]["data"], json!([0, 255]));
+    }
+
+    /// A write's bytes go beside its other fields, never as an array of numbers, and no other
+    /// request has any.
+    #[test]
+    fn a_write_s_bytes_go_beside_its_fields() {
+        let write = request(json!({"Write": {"mount_id": 0, "handle": 1,
+            "target": "Append", "data": [0, 255]}}));
+        let event = file_event("/m", write);
+        assert_eq!(event.write, Some(vec![0, 255]));
+        let fields = &event.fields["request"]["Write"];
+        assert_eq!(fields["data"], json!([]));
+        assert_eq!(fields["target"], json!("Append"));
+        assert_eq!(file_event("/m", close_of(1)).write, None);
     }
 
     /// An open answered with a BigInt handle is the mount's fault, however small, and the reason

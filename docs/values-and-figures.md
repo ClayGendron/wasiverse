@@ -25,16 +25,12 @@ dtype: int64
 
 Add `figures=True`, and each Matplotlib figure the program shows arrives as a PNG in `done.displays`. `figures=True` needs `results=True`.
 
-Matplotlib keeps its settings and a cache of its fonts in a folder it can write. Without a writable one, `import matplotlib` raises `OSError`. Give it one of these.
-
-- Pass `root=True`, which gives the program a private writable `/` with an empty `/tmp`.
-- Grant a writable folder and name it in `MPLCONFIGDIR`, as `env={"MPLCONFIGDIR": "/mpl"}` with a grant at `/mpl`.
-- Start from a snapshot that imports Matplotlib. Make it with a writable folder, as `make_snapshot("python", packages=True, root=True)`. A run that starts from that snapshot imports Matplotlib without one.
+The run needs no folder and no grant.
 
 ```python
-# root=True gives Matplotlib a writable /tmp, and the chart comes back as a PNG
+# the chart comes back as a PNG
 code = "import matplotlib.pyplot as plt\nplt.bar(['east', 'west'], [165, 80])\nplt.show()"
-done = wasiverse.run("python", ["-c", code], results=True, figures=True, root=True)
+done = wasiverse.run("python", ["-c", code], results=True, figures=True)
 png = done.displays[0].data["image/png"]
 print(len(done.displays), "figure,", png[:4])
 ```
@@ -42,6 +38,8 @@ print(len(done.displays), "figure,", png[:4])
 ```text
 1 figure, b'\x89PNG'
 ```
+
+Importing Matplotlib takes most of such a run. When you draw often, import it once in a snapshot, as `make_snapshot("python", "import matplotlib.pyplot")`, and start each run from that.
 
 ## Keep Large Displays
 
@@ -53,4 +51,4 @@ In Node and Bun, the options are `results: true` and `figures: true`, and the re
 
 ## In One Line
 
-Pass `results=True` for the last value and each display, and add `figures=True` with a writable folder for Matplotlib's charts as PNGs.
+Pass `results=True` for the last value and each display, and add `figures=True` for Matplotlib's charts as PNGs.

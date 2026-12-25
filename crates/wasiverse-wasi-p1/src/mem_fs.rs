@@ -1,14 +1,14 @@
 #![forbid(unsafe_code)]
-//! In-memory handle-based filesystem with byte staging budgets and direct read-only host file backing.
+//! In-memory handle-based filesystem with staging budgets and direct read-only host file backing.
 
 use crate::fs::{
     AccessMode, FdFlags, FsError, FsHandle, HandleFs, OpenFlags, OpenedHandle, StagedByteBudget,
     TimeSpec, WriteTarget, grow_staged_vec, shrink_staged_vec,
 };
+use crate::host_file::HostFile;
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::ops::Bound;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -17,15 +17,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ROOT_INO: u64 = 1;
 const MAX_SYMLINK_DEPTH: usize = 40;
 
-struct HostFileBacking {
-    file: Mutex<File>,
-    size: u64,
-}
-
 enum NodeKind {
     Dir(BTreeMap<String, u64>),
     MemoryFile(Vec<u8>),
-    ReadOnlyHostFile(Arc<HostFileBacking>),
+    ReadOnlyHostFile(Arc<HostFile>),
     Symlink(String),
 }
 
@@ -53,7 +48,7 @@ impl Inode {
         match &self.kind {
             NodeKind::Dir(_) => 0,
             NodeKind::MemoryFile(buf) => buf.len() as u64,
-            NodeKind::ReadOnlyHostFile(backing) => backing.size,
+            NodeKind::ReadOnlyHostFile(file) => file.size(),
             NodeKind::Symlink(target) => target.len() as u64,
         }
     }
@@ -182,11 +177,12 @@ impl MemFsInner {
             .inodes
             .get(&ino)
             .is_some_and(|node| node.nlink == 0 && node.open_handles == 0);
-        if unheld
-            && let Some(removed) = self.inodes.remove(&ino)
-            && let NodeKind::MemoryFile(buf) = removed.kind
-        {
-            self.budget.release(buf.capacity());
+        if unheld && let Some(removed) = self.inodes.remove(&ino) {
+            match removed.kind {
+                NodeKind::MemoryFile(buf) => self.budget.release(buf.capacity()),
+                NodeKind::Symlink(target) => self.budget.release_text(target.len()),
+                NodeKind::Dir(_) | NodeKind::ReadOnlyHostFile(_) => {}
+            }
         }
     }
 
@@ -390,6 +386,7 @@ impl MemFsInner {
                 if !last || !open_flags.create || folder_only {
                     return Err(Errno::NoEnt);
                 }
+                self.budget.reserve_name(name.len(), 0)?;
                 let now = now_ns();
                 let ino = self.alloc_inode(NodeKind::MemoryFile(Vec::new()), now);
                 self.insert_entry(parent, name, ino);
@@ -467,19 +464,13 @@ impl MemFs {
     /// is read through this handle alone, so it stays the file that was opened.
     #[doc(hidden)]
     pub fn add_readonly_host_handle(&self, path: &str, file: File) -> std::io::Result<()> {
-        let meta = file.metadata()?;
-        let size = meta.len();
-        let mtim_ns = meta
+        let mtim_ns = file
+            .metadata()?
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_nanos().min(u128::from(u64::MAX)) as u64)
             .unwrap_or(0);
-        let backing = Arc::new(HostFileBacking {
-            file: Mutex::new(file),
-            size,
-        });
-
         let segs = clean_segments(path);
         let Some((leaf, parent_segs)) = segs.split_last() else {
             return Err(std::io::Error::new(
@@ -487,8 +478,9 @@ impl MemFs {
                 "host file path must not be empty",
             ));
         };
+        let file = HostFile::new(file)?;
         let mut guard = self.inner.lock().unwrap();
-        let kind = NodeKind::ReadOnlyHostFile(backing);
+        let kind = NodeKind::ReadOnlyHostFile(Arc::new(file));
         guard.replace_file(parent_segs, leaf, kind, mtim_ns);
         Ok(())
     }
@@ -581,7 +573,7 @@ impl HandleFs for MemFs {
     }
 
     fn read_at(&self, handle: FsHandle, offset: u64, max_bytes: usize) -> Result<Vec<u8>, FsError> {
-        let host_backing = {
+        let file = {
             let guard = self.inner.lock().unwrap();
             let open = guard.handles.get(&handle).ok_or(Errno::Badf)?;
             let node = guard.inodes.get(&open.inode).ok_or(Errno::Badf)?;
@@ -598,28 +590,15 @@ impl HandleFs for MemFs {
                     let end = off.saturating_add(max_bytes).min(buf.len());
                     return Ok(buf[off..end].to_vec());
                 }
-                NodeKind::ReadOnlyHostFile(backing) => Arc::clone(backing),
+                NodeKind::ReadOnlyHostFile(file) => Arc::clone(file),
             }
         };
 
-        if offset >= host_backing.size || max_bytes == 0 {
-            return Ok(Vec::new());
-        }
-        let remaining = (host_backing.size - offset) as usize;
-        let to_read = max_bytes.min(remaining);
-        let mut out = vec![0u8; to_read];
-        let mut file = host_backing.file.lock().unwrap();
-        file.seek(SeekFrom::Start(offset))
+        let left = file.size().saturating_sub(offset);
+        let mut out = vec![0u8; usize::try_from(left).map_or(max_bytes, |n| n.min(max_bytes))];
+        let filled = file
+            .read_at(offset, &mut out)
             .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
-        let mut filled = 0usize;
-        while filled < to_read {
-            match file.read(&mut out[filled..]) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(FsError::errno(Errno::from_io_error(&e))),
-            }
-        }
         out.truncate(filled);
         Ok(out)
     }
@@ -786,6 +765,7 @@ impl HandleFs for MemFs {
         if guard.entry(parent_ino, &leaf).is_some() {
             return Err(FsError::errno(Errno::Exist));
         }
+        guard.budget.reserve_name(leaf.len(), 0)?;
         let now = now_ns();
         let dir_ino =
             guard.alloc_inode_with_parent(NodeKind::Dir(BTreeMap::new()), Some(parent_ino), now);
@@ -812,6 +792,7 @@ impl HandleFs for MemFs {
         }
         let now = now_ns();
         guard.remove_entry(parent_ino, &leaf);
+        guard.budget.release_name(leaf.len());
         guard.touch(parent_ino, now);
         guard.release_link(target_ino);
         Ok(())
@@ -841,6 +822,7 @@ impl HandleFs for MemFs {
         }
         let now = now_ns();
         guard.remove_entry(parent_ino, &leaf);
+        guard.budget.release_name(leaf.len());
         guard.touch(parent_ino, now);
         guard.release_link(target_ino);
         Ok(())
@@ -877,6 +859,9 @@ impl HandleFs for MemFs {
             if target_ino == old_ino {
                 return Ok(());
             }
+            if guard.is_ancestor_of(target_ino, old_parent) {
+                return Err(FsError::errno(Errno::NotEmpty));
+            }
             match guard.inodes.get(&target_ino) {
                 Some(Inode {
                     kind: NodeKind::Dir(children),
@@ -896,6 +881,11 @@ impl HandleFs for MemFs {
             }
         }
 
+        match existing_new {
+            // The name that was there stays, for the file moved to it.
+            Some(_) => guard.budget.release_name(old_leaf.len()),
+            None => guard.budget.rename(old_leaf.len(), new_leaf.len())?,
+        }
         let now = now_ns();
         guard.remove_entry(old_parent, &old_leaf);
         guard.touch(old_parent, now);
@@ -977,6 +967,7 @@ impl HandleFs for MemFs {
         if guard.entry(parent_ino, &leaf).is_some() {
             return Err(FsError::errno(Errno::Exist));
         }
+        guard.budget.reserve_name(leaf.len(), target.len())?;
         let now = now_ns();
         let link_ino = guard.alloc_inode(NodeKind::Symlink(target.to_string()), now);
         guard.insert_entry(parent_ino, leaf, link_ino);
@@ -1000,6 +991,7 @@ impl HandleFs for MemFs {
         if guard.entry(new_parent, &new_leaf).is_some() {
             return Err(FsError::errno(Errno::Exist));
         }
+        guard.budget.reserve_name(new_leaf.len(), 0)?;
         let now = now_ns();
         if let Some(node) = guard.inodes.get_mut(&target_ino) {
             node.nlink += 1;

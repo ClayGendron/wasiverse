@@ -7,7 +7,6 @@ that need the caller's code. What a run returns becomes a `Completed`.
 
 from __future__ import annotations
 
-import asyncio
 import concurrent.futures
 import contextlib
 import os
@@ -91,7 +90,10 @@ def options(
         "env": env,
         "stdin": stdin,
         "grants": [(str(g.host_path), g.sandbox_path, g.writable) for g in layout.grants],
-        "mounts": [(m.sandbox_path, m.writable, _held_files(m)) for m in layout.mounts],
+        "mounts": [
+            (m.sandbox_path, m.writable, _held_files(m), not m._serves_handles)
+            for m in layout.mounts
+        ],
         "root": layout.root if isinstance(layout.root, str) else None,
         "root_private": layout.root is None,
         "cwd": cwd,
@@ -138,6 +140,11 @@ class Place(NamedTuple):
     disable_cache: bool = False
     pooling: bool = False
     trust_copied_cache: bool = False
+
+
+def place_of(p: Mapping[str, Any]) -> dict[str, Any]:
+    """Where a call's programs and compiled modules are, out of what `call_params` gave."""
+    return {name: p[name] for name in Place._fields}
 
 
 def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, Any]:
@@ -231,7 +238,8 @@ def _display(raw: tuple[list[tuple[str, str | bytes]], list[str], int, int]) -> 
 def open_session(door: Any, program: str, opts: dict[str, Any], serve: Any) -> Any:
     """Open a session in wasiverse: its WebAssembly file is loaded and its program started."""
     try:
-        return door.open_session(program, opts, serve)
+        with process().call_under_way():
+            return door.open_session(program, opts, serve)
     except BaseException as exc:
         raise translate_native_error(exc) from None
 
@@ -272,39 +280,31 @@ def start(call: Call) -> Any:
 
 
 def run_sync(call: Call, cancel: Any) -> Completed:
-    run = start(call)
-    try:
-        out = _drive.drive_sync(run, call.answers, cancel=cancel)
-        return completed(out)
-    finally:
-        call.answers.close()
-        run.close()
+    with process().call_under_way():
+        run = start(call)
+        try:
+            out = _drive.drive_sync(run, call.answers, cancel=cancel)
+            return completed(out)
+        finally:
+            call.answers.close()
+            run.close()
 
 
 async def run_async(call: Call, executor: concurrent.futures.Executor | None) -> Completed:
-    """Start the run on the executor, so a compile leaves the loop free, then drive it."""
-    loop = asyncio.get_running_loop()
-    pool = executor if executor is not None else process().get_executor()
-    run: Any = None
+    """Drive the run, which starts in its first step on the executor. So a compile leaves the loop
+    free, and a short call crosses to a thread and back once."""
+    run = _drive.StartsInFirstStep(lambda: start(call))
     # The call is marked as under way until it has let go of all it holds. A call refused as
     # Python exits still ends its feed and its answers below.
     under_way = contextlib.ExitStack()
     try:
-        under_way.enter_context(process().async_call())
-        starting = loop.run_in_executor(pool, start, call)
-        try:
-            run = await asyncio.shield(starting)
-        except asyncio.CancelledError:
-            await _drive.drain(starting, None)
-            if starting.done() and not starting.cancelled() and starting.exception() is None:
-                starting.result().close()
-            raise
+        under_way.enter_context(process().async_call_under_way())
         out = await _drive.drive_async(run, call.answers, executor=executor)
         return completed(out)
     finally:
         try:
             call.answers.close()
-            if run is not None:
+            if run.has_started():
                 run.close()
             if call.feed is not None:
                 call.feed._end()

@@ -12,13 +12,14 @@ use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, PoolConfig, RunConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
-use wasiverse_core::error::CoreError;
+use wasiverse_core::error::{CoreError, Termination};
 use wasiverse_core::expiry::Expiry;
 use wasiverse_core::session::{
     Closing, Expired, SessionEnd, SessionMachine, SessionPhase, SharedMachine, ShutdownOutcome,
     TurnConfig, TurnStep, TurnStepFinished,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
+use wasiverse_core::snapshot_memory::SnapshotMemory;
 use wasiverse_core::step::{HostReply, HostRequest, Step};
 use wasiverse_core::wasi_p1::{
     Errno, FileStat, FsError, FsReply, FsRequest, MountBackend, MountSpec, OpenedHandle,
@@ -103,7 +104,7 @@ fn a_run_lets_go_of_its_image_once_it_has_started() {
     .unwrap();
     let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
     let pre = sandbox.prepare_module(&module, true).unwrap();
-    let image = Arc::new(vec![7; 65536]);
+    let image = Arc::new(SnapshotMemory::of(vec![7; 65536]));
     let config = RunConfig {
         entrypoint: Entrypoint::ReactorRun,
         host_door_enabled: true,
@@ -119,6 +120,48 @@ fn a_run_lets_go_of_its_image_once_it_has_started() {
         "the call sends a byte of the image"
     );
     assert_eq!(Arc::strong_count(&image), 1);
+}
+
+/// A caller may be late to step a turn it started, as one that waits for a thread is. The turn's
+/// time limit runs from its first step.
+#[test]
+fn a_turns_time_limit_runs_from_its_first_step() {
+    let ticker = EpochTicker::manual();
+    let sandbox = engine_with(PoolConfig::on_demand(), ticker.clone());
+    let mut m = open(&sandbox, None, None);
+    let limit = Duration::from_secs(1);
+    let config = TurnConfig {
+        deadline: Some(limit),
+        ..turn("i")
+    };
+    let mut stepper = m.start_turn_step(config).unwrap();
+    ticker.advance(2 * ticker.ticks_for_duration(limit));
+    let finished = loop {
+        if let TurnStep::Done(finished) = stepper.step(None).unwrap() {
+            break finished;
+        }
+    };
+    let (out, _) = m.return_turn(finished);
+    assert_eq!(out.termination, Termination::Exited(0));
+    assert_eq!(m.ended(), None);
+}
+
+/// The session's lifetime runs while a turn waits for its first step. Past it, no code runs.
+#[test]
+fn a_turn_first_stepped_past_the_lifetime_runs_nothing() {
+    let sandbox = engine();
+    for code in ["i", "d"] {
+        let mut m = open(&sandbox, None, Some(1));
+        let mut stepper = m.start_turn_step(turn(code)).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let TurnStep::Done(finished) = stepper.step(None).unwrap() else {
+            panic!("the turn {code:?} ran");
+        };
+        let (out, _) = m.return_turn(finished);
+        assert_eq!(out.termination, Termination::Deadline, "{code:?}");
+        assert_eq!(out.fuel_used, Some(0), "{code:?}");
+        assert_eq!(m.ended(), Some(&SessionEnd::Lifetime), "{code:?}");
+    }
 }
 
 // ---- idle time, lifetime, and the timer's queue ----
@@ -375,8 +418,8 @@ fn a_snapshots_begin_puts_the_machine_in_snapshotting_and_reads_answer_from_it()
         m.start_turn_step(turn("i")),
         Err(CoreError::SessionEnded { .. })
     ));
-    let ran = work.run();
-    let (made, shutdown) = m.end_checkpoint(ran, SnapshotProvenance::default());
+    let ran = work.run(SnapshotProvenance::default());
+    let (made, shutdown) = m.end_checkpoint(ran);
     assert!(made.is_ok(), "{:?}", made.err());
     assert!(shutdown.is_none());
     assert_eq!(m.phase(), SessionPhase::Open);
@@ -394,7 +437,7 @@ fn a_close_recorded_during_a_snapshot_is_done_at_its_end_with_its_shutdown() {
         SessionPhase::Snapshotting,
         "the close only records"
     );
-    let (made, shutdown) = m.end_checkpoint(work.run(), SnapshotProvenance::default());
+    let (made, shutdown) = m.end_checkpoint(work.run(SnapshotProvenance::default()));
     assert!(made.is_ok());
     let shutdown = shutdown.expect("the snapshot's end hands over the close's shutdown");
     assert_eq!(m.phase(), SessionPhase::Stopping);

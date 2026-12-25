@@ -49,9 +49,9 @@ Options:
     --max-stdin-bytes <N>      Standard input limit, bytes
     --max-file-calls <N>       File-call limit
     --max-open-files <N>       Open-file limit
-    --max-wasm-bytes <N|none>  With --wasm, the largest file compiled, bytes
-    --max-wasm-function-cost <N|none>  With --wasm, the highest estimated compile cost
-                               of one function
+    --max-wasm-bytes <N|none>  With --wasm or --catalog, the largest file compiled, bytes
+    --max-wasm-function-cost <N|none>  With --wasm or --catalog, the highest estimated
+                               compile cost of one function
     --seed <hex64>             Seed the program's random numbers
     --virtual-clock            Give the program a clock that only it moves
     --store <path>             The program store ($WASIVERSE_STORE)
@@ -440,7 +440,7 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
 }
 
 fn run_arbitrary_wasm(wv: &Wasiverse, opts: &RunOpts, wasm_path: &Path) -> u8 {
-    let wasm_bytes = match std::fs::read(wasm_path) {
+    let wasm_bytes = match wasiverse_core::platform::read_file_bytes(wasm_path) {
         Ok(b) => b,
         Err(e) => {
             errln!("error: cannot read '{}': {e}", wasm_path.display());
@@ -521,7 +521,12 @@ fn run_catalog_program(wv: &Wasiverse, opts: &RunOpts, program_name: &str) -> u8
 /// Say why a program could not be prepared, in the library's words, and return its status: 3 when
 /// the store holds no copy it can run, 2 for a name the catalog lacks, 1 otherwise.
 fn report_prepare_error(e: &Error) -> u8 {
-    errln!("error: {e}");
+    match e {
+        // A program of a catalog of the caller's own was over a compile limit, which is a flag
+        // here.
+        Error::Invalid { message } => errln!("error: {}", in_flag_words(message)),
+        e => errln!("error: {e}"),
+    }
     match e.code() {
         "NOT_DOWNLOADED" => 3,
         "UNKNOWN_PROGRAM" => 2,

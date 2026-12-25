@@ -367,7 +367,9 @@ pub fn is_name_windows_reads_otherwise(part: &str) -> bool {
         return true;
     }
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
+    // Windows compares names by its own table of cases, which reaches past ASCII. Every letter
+    // some alphabet writes as one of these in upper case is taken as that letter.
+    let upper = stem.to_uppercase();
     if matches!(
         upper.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"

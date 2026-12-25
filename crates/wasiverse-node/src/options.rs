@@ -3,9 +3,8 @@
 //! functions: a tool, the gate, a raw host, a mount it serves, and the output callbacks each
 //! stand here for a function the JavaScript layer calls when the run hands out the event.
 
-use crate::convert::{
-    b64_decode, duration_of_ms, invalid, limit, limit_usize, millis, text, u64_of,
-};
+use crate::convert::{duration_of_ms, invalid, limit, limit_usize, millis, text, u64_of};
+use napi::bindgen_prelude::BufferSlice;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -25,10 +24,14 @@ use wasiverse::{
 /// shutdown calls this instead, on the thread that closes it. A `close()` from JavaScript sets
 /// the function that serves its own session's mounts for as long as it runs. A drop at a
 /// garbage collection or at the environment's end has no such function, since JavaScript cannot
-/// be called there, and each operation fails with ENOSYS.
+/// be called there, and each operation fails with ENOSYS. A quit that a worker steps has none
+/// either.
 struct ServedByJavaScript {
     mount: String,
     owner: u64,
+    /// The mount is served by path, so its open files are the library's own, and JavaScript lets
+    /// go of them once the session has ended.
+    by_path: bool,
 }
 
 impl HandleFileProvider for ServedByJavaScript {
@@ -42,8 +45,37 @@ impl HandleFileProvider for ServedByJavaScript {
         });
         match server {
             Some(serve) => serve(&self.mount, request),
+            // The turn handed the file's writes over before, and a write since was refused, so
+            // nothing is lost with this close and there is nothing to report.
+            None if self.by_path && matches!(request, FsRequest::Close { .. }) => Ok(FsReply::Unit),
             None => Err(FsError::errno(Errno::NoSys)),
         }
+    }
+
+    fn copies_open_files(&self) -> bool {
+        self.by_path
+    }
+}
+
+/// The bytes sent beside the options: stdin and the memory files, each named in the options by its
+/// place here. They cross as Buffers, since as text they would take a third more, be written and
+/// read on JavaScript's thread, and be bounded by the longest string.
+#[derive(Default)]
+pub struct SentBytes(Vec<Vec<u8>>);
+
+impl SentBytes {
+    /// The bytes of `sent`, copied, since JavaScript may change them once the call returns.
+    pub fn copied(sent: &[BufferSlice<'_>]) -> Self {
+        Self(sent.iter().map(|b| b.to_vec()).collect())
+    }
+
+    /// The bytes at the place `at` names, which nothing takes twice.
+    fn take(&mut self, at: &Value) -> napi::Result<Vec<u8>> {
+        at.as_u64()
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| self.0.get_mut(at))
+            .map(std::mem::take)
+            .ok_or_else(|| invalid("the options name bytes that were not sent"))
     }
 }
 
@@ -79,13 +111,13 @@ pub fn serving<R>(owner: u64, server: Server, f: impl FnOnce() -> R) -> R {
 /// Read the options a run and a session share from `$o` into `$opts`, a limit left out being
 /// `$d`'s. The served mounts belong to `$owner`. The two types name these fields alike.
 macro_rules! shared {
-    ($opts:ident, $d:ident, $o:ident, $owner:expr) => {
+    ($opts:ident, $d:ident, $o:ident, $sent:ident, $owner:expr) => {
         $opts.env = match $o.get("env") {
             None | Some(Value::Null) => BTreeMap::new(),
             Some(v) => serde_json::from_value(v.clone())
                 .map_err(|_| invalid("env must be an object of strings"))?,
         };
-        $opts.mounts = mounts($o, $owner)?;
+        $opts.mounts = mounts($o, $sent, $owner)?;
         $opts.max_staged_bytes = limit_usize($o, "maxStagedBytes", None)?;
         $opts.tools = tools($o)?;
         $opts.gate = on($o, "gate").then(|| Gate::new(|_| Ok(true)));
@@ -167,7 +199,7 @@ fn grants(o: &Value) -> napi::Result<Vec<Grant>> {
 
 /// The mounts, those JavaScript serves belonging to `owner`. What the writable ones hold is
 /// bounded by the run's `maxStagedBytes`.
-fn mounts(o: &Value, owner: u64) -> napi::Result<Vec<Mount>> {
+fn mounts(o: &Value, sent: &mut SentBytes, owner: u64) -> napi::Result<Vec<Mount>> {
     let Some(list) = o.get("mounts").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -182,13 +214,11 @@ fn mounts(o: &Value, owner: u64) -> napi::Result<Vec<Mount>> {
                 }
                 if let Some(entries) = m.get("files").and_then(Value::as_array) {
                     for e in entries {
-                        let (Some(rel), Some(b64)) = (
-                            e.get(0).and_then(Value::as_str),
-                            e.get(1).and_then(Value::as_str),
-                        ) else {
-                            return Err(invalid("a memory mount's files are [path, bytes] pairs"));
+                        let (Some(rel), Some(at)) = (e.get(0).and_then(Value::as_str), e.get(1))
+                        else {
+                            return Err(invalid("a memory mount's files are [path, place] pairs"));
                         };
-                        files.insert(rel.to_string(), b64_decode(b64)?);
+                        files.insert(rel.to_string(), sent.take(at)?);
                     }
                 }
                 MountSource::Memory(files)
@@ -196,6 +226,7 @@ fn mounts(o: &Value, owner: u64) -> napi::Result<Vec<Mount>> {
             Some("served") => MountSource::Provider(Arc::new(ServedByJavaScript {
                 mount: sandbox_path.clone(),
                 owner,
+                by_path: on(m, "byPath"),
             })),
             _ => return Err(invalid(format!("mount '{sandbox_path}' has no kind"))),
         };
@@ -320,8 +351,8 @@ fn keep(o: &Value) -> OutputKeep {
     }
 }
 
-fn stdin(o: &Value) -> napi::Result<Vec<u8>> {
-    text(o, "stdinB64").map_or(Ok(Vec::new()), b64_decode)
+fn stdin(o: &Value, sent: &mut SentBytes) -> napi::Result<Vec<u8>> {
+    o.get("stdinAt").map_or(Ok(Vec::new()), |at| sent.take(at))
 }
 
 fn streams(o: &Value) -> Option<OnOutput> {
@@ -338,17 +369,17 @@ pub fn staged_bytes_limit(o: &Value) -> napi::Result<usize> {
     Ok(opts.staged_bytes_limit())
 }
 
-/// A run's options.
-pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
+/// A run's options, `sent` the bytes beside them.
+pub fn run_options(o: &Value, sent: &mut SentBytes) -> napi::Result<RunOptions> {
     let d = RunOptions::default();
     let mut opts = RunOptions::default();
-    shared!(opts, d, o, 0);
+    shared!(opts, d, o, sent, 0);
     opts.entrypoint = match text(o, "entrypoint") {
         None | Some("command") => Entrypoint::Command,
         Some("reactor") => Entrypoint::Reactor,
         Some(name) => Entrypoint::Export(name.to_string()),
     };
-    opts.stdin = stdin(o)?;
+    opts.stdin = stdin(o, sent)?;
     opts.timeout = millis(o, "timeoutMs", d.timeout)?;
     opts.output_keep = keep(o);
     opts.on_output = streams(o);
@@ -363,10 +394,14 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
 
 /// A session's options, its served mounts belonging to `owner`; 0 belongs to no session whose
 /// close serves them.
-pub fn session_options(o: &Value, owner: u64) -> napi::Result<SessionOptions> {
+pub fn session_options(
+    o: &Value,
+    sent: &mut SentBytes,
+    owner: u64,
+) -> napi::Result<SessionOptions> {
     let d = SessionOptions::default();
     let mut opts = SessionOptions::default();
-    shared!(opts, d, o, owner);
+    shared!(opts, d, o, sent, owner);
     // One option limits each turn and the making of a snapshot alike. Left out, each has its
     // own default.
     if let Some(named) = timeout_named(o)? {
@@ -403,14 +438,14 @@ fn timeout_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
 /// The time making a snapshot with these session options may take, in milliseconds; `None`
 /// for no bound.
 pub fn snapshot_deadline_ms(o: &Value) -> napi::Result<Option<f64>> {
-    let opts = session_options(o, 0)?;
+    let opts = session_options(o, &mut SentBytes::default(), 0)?;
     Ok(opts.snapshot_timeout.map(|d| d.as_secs_f64() * 1000.0))
 }
 
 /// A turn's options: a limit left out is the session's, and `null` lifts it for this turn.
-pub fn turn_options(o: &Value) -> napi::Result<TurnOptions> {
+pub fn turn_options(o: &Value, sent: &mut SentBytes) -> napi::Result<TurnOptions> {
     let mut turn = TurnOptions::default();
-    turn.stdin = stdin(o)?;
+    turn.stdin = stdin(o, sent)?;
     turn.timeout = timeout_named(o)?;
     turn.max_fuel = named(o, "maxFuel", || limit(o, "maxFuel", None))?;
     turn.max_output_bytes = named(o, "maxOutputBytes", || {

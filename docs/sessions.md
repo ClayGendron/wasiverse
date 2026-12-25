@@ -107,12 +107,12 @@ for region in ["east", "west"]:
 ```
 
 ```text
-load 4,493.7 million instructions
-fork     3.9 million instructions 125
-fork     4.0 million instructions 210
+load 2,904.8 million instructions
+fork     3.7 million instructions 125
+fork     3.8 million instructions 210
 ```
 
-A session started from a snapshot is a fork. Each fork has its own copy of the memory. The second fork prints 210 because it never sees the first fork's change.
+A session started from a snapshot is a fork. What one fork changes in its memory, no other fork sees. The second fork prints 210 because it never sees the first fork's change.
 
 A fork of a JavaScript or Perl session works the same way. Each fork also gets a new random seed and a fresh clock, and the arguments, environment, grants, and working directory it was opened with. Its tools are the ones it was opened with too, not the ones the snapshot's session had. A tool function the program saved in a variable before the snapshot still calls by its name, and the call fails as an unknown tool if the fork was not given that tool.
 
@@ -137,6 +137,8 @@ later = wasiverse.Snapshot.load("sales.snapshot")
 snapshot = wasiverse.make_snapshot("python", setup)
 snapshot.save("sales.snapshot")
 ```
+
+For `python`, `make_snapshot` can import packages in place of code. `packages=["pandas", "scikit-learn"]` names them, and `packages=True` imports all 90. A large package loads its parts only when they are asked for, so the program lists the parts to import with each one, such as `sklearn.linear_model`. A snapshot of every package holds about 290 MB of memory and takes about 10 seconds to make. Each start from it uses that much of the memory limit, so name the packages you need.
 
 [Run in Production](production.md) covers where to keep snapshots and the store when you deploy.
 

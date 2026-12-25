@@ -4,7 +4,8 @@
 #
 #   guests/download.sh               every pin this build host needs
 #   guests/download.sh <name>        one pin, by its name in guests/SHA256SUMS
-#   guests/download.sh --host-tools  print the wasi-sdk and binaryen this host uses, and stop
+#   guests/download.sh --host-tools  print the wasi-sdk, binaryen, and wasmtime this host uses,
+#                                    and stop
 #
 # The build hosts are arm64 macOS, arm64 Linux, and x86_64 Linux, the same three as Python's.
 set -euo pipefail
@@ -22,16 +23,19 @@ case "$host" in
     WASI_SDK_TAR="wasi-sdk-34.0-arm64-macos.tar.gz"
     WASI_SDK_DIR="wasi-sdk-34.0-arm64-macos"
     BINARYEN_TAR="binaryen-version_133-arm64-macos.tar.gz"
+    WASMTIME_DIR="wasmtime-v51.0.0-aarch64-macos"
     ;;
   Linux-aarch64|Linux-arm64)
     WASI_SDK_TAR="wasi-sdk-34.0-arm64-linux.tar.gz"
     WASI_SDK_DIR="wasi-sdk-34.0-arm64-linux"
     BINARYEN_TAR="binaryen-version_133-aarch64-linux.tar.gz"
+    WASMTIME_DIR="wasmtime-v51.0.0-aarch64-linux"
     ;;
   Linux-x86_64|Linux-amd64)
     WASI_SDK_TAR="wasi-sdk-34.0-x86_64-linux.tar.gz"
     WASI_SDK_DIR="wasi-sdk-34.0-x86_64-linux"
     BINARYEN_TAR="binaryen-version_133-x86_64-linux.tar.gz"
+    WASMTIME_DIR="wasmtime-v51.0.0-x86_64-linux"
     ;;
   Darwin-x86_64)
     echo "guests/download.sh: Intel macOS is not a build host; use arm64 macOS, arm64 Linux, or x86_64 Linux" >&2
@@ -43,6 +47,10 @@ case "$host" in
     ;;
 esac
 
+# The release Python's build uses too. Its `wasmtime wizer` runs a program's start once and writes
+# the memory that leaves into the program.
+WASMTIME_TAR="$WASMTIME_DIR.tar.xz"
+
 # The wasm runtime every host links, whichever SDK compiles: wasi-sdk's host-neutral sysroot and
 # builtins, the same files the Python build links.
 SYSROOT_TAR="wasi-sysroot-34.0.tar.gz"
@@ -51,6 +59,7 @@ RUNTIME_TAR="libclang_rt-34.0.tar.gz"
 if [ "$filter" = "--host-tools" ]; then
   echo "$WASI_SDK_TAR"
   echo "$BINARYEN_TAR"
+  echo "$WASMTIME_TAR"
   exit 0
 fi
 
@@ -94,6 +103,7 @@ while read -r want name url; do
     case "$name" in
       wasi-sdk-34.0-*.tar.gz) [ "$name" = "$WASI_SDK_TAR" ] || continue ;;
       binaryen-version_133-*.tar.gz) [ "$name" = "$BINARYEN_TAR" ] || continue ;;
+      wasmtime-v51.0.0-*.tar.xz) [ "$name" = "$WASMTIME_TAR" ] || continue ;;
       android-ndk-*.zip) continue ;;
     esac
   fi
@@ -146,6 +156,13 @@ if [ -z "$filter" ] || [ "$filter" = "$BINARYEN_TAR" ]; then
     tar -C "$TOOLS" -xzf "$DOWNLOADS/$BINARYEN_TAR"
   fi
   ln -sfn "binaryen-version_133" "$TOOLS/binaryen"
+fi
+
+if [ -z "$filter" ] || [ "$filter" = "$WASMTIME_TAR" ]; then
+  if [ ! -x "$TOOLS/$WASMTIME_DIR/wasmtime" ]; then
+    tar -C "$TOOLS" -xJf "$DOWNLOADS/$WASMTIME_TAR"
+  fi
+  ln -sfn "$WASMTIME_DIR" "$TOOLS/wasmtime"
 fi
 
 if [ -z "$filter" ] || [ "$filter" = "byacc-v2_0_20220114.tar.gz" ]; then

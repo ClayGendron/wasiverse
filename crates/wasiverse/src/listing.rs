@@ -61,35 +61,82 @@ pub fn packages(store: &ArtifactStore, program: &str) -> Result<Vec<Package>, Er
     let zip_file = entry
         .file_by_role("stdlib")
         .ok_or_else(|| failed("the Python set has no standard-library zip".to_string()))?;
-    let stdlib = store
-        .verify_file_readonly(entry, zip_file)
-        .map_err(|e| Error::Prepare {
+    // The zip is read through the handle its check read, so another file that takes its name
+    // meanwhile is never listed.
+    let (stdlib, file) = store.open_verified(entry, zip_file).map_err(|e| match e {
+        wasiverse_store::Error::Io(e) => Error::from_core(wasiverse_core::error::CoreError::Io(e)),
+        e => Error::Prepare {
             program: LISTED.to_string(),
             step: crate::PrepareStep::Verify,
             reason: e.to_string(),
-        })?;
+        },
+    })?;
     let shown = stdlib.path.display();
-    let file = std::fs::File::open(&stdlib.path)
-        .map_err(|e| failed(format!("{shown} cannot be read ({e})")))?;
     let mut zip =
         zip::ZipArchive::new(file).map_err(|e| failed(format!("{shown} cannot be read ({e})")))?;
     list_packages(&mut zip).map_err(|e| failed(format!("{shown}: {e}")))
 }
 
-/// The code that imports `wanted` (distribution names), or every listed package's imports for
-/// `None`, from `listing`. A name the listing lacks that is a Python identifier is imported as
-/// itself; any other is refused.
+/// A distribution, and what a program imports to use it.
+pub(crate) type Imports = (String, Vec<String>);
+
+/// The text of the Python set's MANIFEST, checked against its pin before a word of it is trusted,
+/// or no text for a set that has none.
+pub(crate) fn manifest_text(
+    store: &ArtifactStore,
+    entry: &wasiverse_catalog::ProgramEntry,
+) -> Result<String, Error> {
+    let file = entry.file_by_role("manifest");
+    let Some(file) = file.filter(|f| store.local_path_for(entry, f).exists()) else {
+        return Ok(String::new());
+    };
+    let bytes = store
+        .read_verified(entry, file)
+        .map_err(Error::from_store)?;
+    Ok(String::from_utf8(bytes).unwrap_or_default())
+}
+
+/// What a snapshot imports to hold each distribution ready, as the program's own files say, in
+/// their order. A large package loads its parts when they are asked for, so these name the parts
+/// a caller meets beside the package itself.
+pub(crate) fn snapshot_imports(store: &ArtifactStore) -> Result<Vec<Imports>, Error> {
+    match store.manifest().resolve_program(LISTED) {
+        Some(entry) => Ok(imports_of(&manifest_text(store, entry)?)),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn imports_of(manifest: &str) -> Vec<Imports> {
+    let lines = manifest.lines().map(str::split_whitespace);
+    lines
+        .filter_map(|mut words| {
+            (words.next()? == "x-snapshot-package").then_some(())?;
+            Some((normalized(words.next()?), words.map(String::from).collect()))
+        })
+        .collect()
+}
+
+/// The code that imports `wanted` (distribution names), or every package for `None`. `starts`
+/// says what each distribution is imported by. One it lacks is imported by the names `listing`
+/// gives. A name neither has that is a Python identifier is imported as itself, and any other is
+/// refused.
 pub(crate) fn package_imports(
     listing: &[Package],
+    starts: &[Imports],
     wanted: Option<&[&str]>,
 ) -> Result<String, Error> {
     use crate::options::invalid;
     check_packages(wanted)?;
-    let available: Vec<(String, &[String])> = listing
+    let mut available: Vec<(String, &[String])> = starts
         .iter()
-        .filter(|p| !p.imports.is_empty())
-        .map(|p| (normalized(&p.name), p.imports.as_slice()))
+        .map(|(name, names)| (name.clone(), names.as_slice()))
         .collect();
+    for p in listing {
+        let name = normalized(&p.name);
+        if !p.imports.is_empty() && !available.iter().any(|(n, _)| *n == name) {
+            available.push((name, p.imports.as_slice()));
+        }
+    }
     if available.is_empty() {
         return Err(invalid("the Python set lists no snapshot packages"));
     }
@@ -184,15 +231,12 @@ pub(crate) fn list_packages<R: Read + std::io::Seek>(
     let mut folders: Vec<String> = Vec::new();
     for i in 0..zip.len() {
         let entry = zip.by_index_raw(i).map_err(|e| e.to_string())?;
-        if let Some((top, _)) = entry.name().split_once('/')
+        let member = entry.name().map_err(|e| e.to_string())?;
+        if let Some((top, _)) = member.split_once('/')
             && top.ends_with(".dist-info")
         {
             if entry.size() > MEMBER_BYTES {
-                return Err(format!(
-                    "{} holds {} bytes, over 1 MiB",
-                    entry.name(),
-                    entry.size()
-                ));
+                return Err(format!("{member} holds {} bytes, over 1 MiB", entry.size()));
             }
             if !folders.iter().any(|f| f == top) {
                 folders.push(top.to_string());
@@ -340,7 +384,8 @@ mod tests {
             p("pandas", &["pandas"]),
             p("tzdata", &[]),
         ];
-        let code = |w: Option<&[&str]>| package_imports(&listing, w).map_err(|e| e.to_string());
+        let code =
+            |w: Option<&[&str]>| package_imports(&listing, &[], w).map_err(|e| e.to_string());
         assert_eq!(
             code(None).unwrap(),
             "import numpy\nimport dateutil\nimport pandas\n"
@@ -364,6 +409,36 @@ mod tests {
         assert_eq!(
             code(Some(&["class"])).unwrap_err(),
             "unknown package 'class' in the program's package listing"
+        );
+    }
+
+    /// The program's own files name the parts of a package a caller meets, and the order to import
+    /// the packages in.
+    #[test]
+    fn a_package_snapshot_follows_the_programs_own_list() {
+        let p = |name: &str, imports: &[&str]| Package {
+            name: name.into(),
+            version: "1".into(),
+            imports: imports.iter().map(|s| s.to_string()).collect(),
+        };
+        let listing = [
+            p("extra", &["extra"]),
+            p("numpy", &["numpy"]),
+            p("Scikit_Learn", &["sklearn"]),
+        ];
+        let starts = imports_of(
+            "python 3.15.3\nx-host-features local-imports\nx-snapshot-package numpy numpy\n\
+             x-snapshot-package zlib zlib\n\
+             x-snapshot-package scikit-learn sklearn sklearn.linear_model\n",
+        );
+        let code = |w: Option<&[&str]>| package_imports(&listing, &starts, w).unwrap();
+        assert_eq!(
+            code(None),
+            "import numpy\nimport zlib\nimport sklearn\nimport sklearn.linear_model\nimport extra\n"
+        );
+        assert_eq!(
+            code(Some(&["scikit.learn", "extra"])),
+            "import sklearn\nimport sklearn.linear_model\nimport extra\n"
         );
     }
 

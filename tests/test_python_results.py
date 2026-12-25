@@ -1,8 +1,8 @@
 """What a Python call returns with `results=True`: a cell's last expression as `value`, what
 the program passed to `display()` as `displays`, and with `figures=True` its Matplotlib figures
 as PNG displays. Each is a typed record that no printed byte can forge. Without `results=`,
-the output is the program's own, byte for byte. Matplotlib needs a writable folder for its
-cache, so its calls have a private root."""
+the output is the program's own, byte for byte. Matplotlib's calls have a private root, which
+holds its cache."""
 
 from __future__ import annotations
 

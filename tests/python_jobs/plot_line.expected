@@ -1,3 +1,3 @@
 versions python=3.15 matplotlib=3.11.2 numpy=2.5.4
-backend agg freetype 2.14.3
+backend agg freetype 2.15.0
 rgba 300x400x4 d49a6471c20438123fd7475428bf1c5badbe795334c9e19dca0883829b2625ff

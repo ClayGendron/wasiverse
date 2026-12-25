@@ -2,8 +2,9 @@
 //! checks, atomic private file creation, and process ID queries.
 //!
 //! All `#[cfg(unix)]` / `#[cfg(windows)]` platform branches and OS FFI `unsafe` calls in the
-//! core crate are confined to this module (and the single `Module::deserialize_open_file` call
-//! in `cache.rs`).
+//! core crate are confined to this module, but for two calls that say why they are sound: the
+//! `Module::deserialize_open_file` in `cache.rs`, and the `lay_file_over` in
+//! `snapshot_memory.rs`.
 
 #[cfg(unix)]
 mod posix;
@@ -58,6 +59,129 @@ pub fn trap_signal_handlers() -> Vec<(&'static str, TrapHandler)> {
     #[cfg(not(unix))]
     {
         Vec::new()
+    }
+}
+
+/// Whether `e` says that this process, or the system, has as many files open as it may, which
+/// passes once some are closed.
+pub fn is_out_of_files(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    const CODES: [i32; 2] = [libc::EMFILE, libc::ENFILE];
+    // ERROR_TOO_MANY_OPEN_FILES.
+    #[cfg(not(unix))]
+    const CODES: [i32; 1] = [4];
+    e.get_ref().is_some_and(|told| told.is::<OutOfFiles>())
+        || e.raw_os_error().is_some_and(|code| CODES.contains(&code))
+}
+
+/// What could not be done for want of an open file.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}: this process has as many files open as it may")]
+struct OutOfFiles(String);
+
+/// The error for `what`, which could not be done for want of an open file.
+pub fn out_of_files(what: impl std::fmt::Display) -> io::Error {
+    io::Error::other(OutOfFiles(what.to_string()))
+}
+
+/// How many files this process may have open, on a system where a module compiled in memory holds
+/// one open.
+pub(crate) fn most_open_files() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        posix::most_open_files()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        None
+    }
+}
+
+/// Stacks for programs that are cleared and used again, and not mapped for each run and unmapped
+/// after it. Both change what this process has mapped, for which its other threads wait. The top
+/// `kept` bytes of a stack stay in memory. The answer is `None` where the system counts every
+/// page a process may write, since a stack is 16 MiB of such pages of which little is ever used.
+#[cfg(target_os = "linux")]
+pub(crate) fn used_again_stacks(kept: usize) -> Option<std::sync::Arc<dyn wasmtime::StackCreator>> {
+    posix::used_again_stacks(kept)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use posix::SealedMemory;
+
+/// Bytes in a file in memory that nothing can change, which only Linux has.
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug)]
+pub(crate) enum SealedMemory {}
+
+#[cfg(not(target_os = "linux"))]
+impl SealedMemory {
+    pub(crate) fn of(_: &[u8]) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        match *self {}
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl std::ops::Deref for SealedMemory {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match *self {}
+    }
+}
+
+/// Lay `file`, that of a [`SealedMemory`] as long as `pages`, over `pages`, which then read as
+/// the file does. A write to one copies that page and changes no other mapping of the file. The
+/// answer is false when the system would not map it, and then `pages` read as zeros or as they did.
+///
+/// # Safety
+/// - `pages` are private pages of this process that can be read and written, and whoever made them
+///   gives them back to the system and never uses them again as the pages they were.
+/// - After an error `pages` may be gone, and nothing may read or write them.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn lay_file_over(pages: &mut [u8], file: &File) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the caller keeps the same promises.
+        unsafe { posix::lay_file_over(pages, file) }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pages, file);
+        Ok(false)
+    }
+}
+
+/// Copy `pages` now, where they are still shared with their file, and not each at its first write.
+/// They read as before. Only Linux is asked for this, and it may refuse.
+pub(crate) fn copy_pages_ahead(pages: &mut [u8]) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        posix::copy_pages_ahead(pages)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pages;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Call `each` with the number, from 0 on, of every page of `memory` that is this process's own
+/// copy, as a page of a private mapping is once it was written. The answer is the size of a page.
+/// Only Linux tells.
+pub(crate) fn written_pages(memory: &[u8], each: impl FnMut(usize)) -> io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        posix::written_pages(memory, each)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (memory, each);
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -138,11 +262,16 @@ pub use os::verify_existing_cache_dir;
 pub use os::open_verified_cache_file;
 
 /// A stamp of the file `file` is open on, which changes when the file is replaced or written
-/// again: the file's own identity, its size, and the time of its last write. On POSIX the
-/// identity is its inode. On Windows it is its volume's serial number, its index on that volume,
-/// and the time it was made, since a copy there keeps the size and the time of the last write. A
-/// copy of the file elsewhere, or another file renamed into its place, has another stamp, and a
-/// record written with an older shape of stamp matches no file.
+/// again: the file's own identity, its size, the time of its last write, and the time of its last
+/// change of any kind, with a colon between them. On POSIX the identity is its inode. On Windows
+/// it is its volume's serial number, its index on that volume, and the time it was made, since a
+/// copy there keeps the size and the time of the last write. A copy of the file elsewhere, or
+/// another file renamed into its place, has another identity.
+///
+/// A program may set the time of a file's last write to any time it likes. The system alone sets
+/// the time of its last change, at each write and at each change of its name, its owner, its
+/// mode, or its times, so a file changed where it is has another stamp whatever else was put
+/// back. Where Windows cannot give that time, as on some network shares, a dash stands for it.
 pub fn file_stamp(file: &File) -> io::Result<String> {
     let meta = file.metadata()?;
     let written = meta
@@ -152,15 +281,23 @@ pub fn file_stamp(file: &File) -> io::Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Ok(format!("{}:{}:{written}", meta.ino(), meta.len()))
+        // The seconds and the nanoseconds stand apart, so a time before 1970 is no special case.
+        Ok(format!(
+            "{}:{}:{written}:{}.{}",
+            meta.ino(),
+            meta.len(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ))
     }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         let id = windows::handle_identity(file)?;
         let made = meta.creation_time();
+        let changed = windows::change_time(file).map_or("-".to_string(), |t| t.to_string());
         Ok(format!(
-            "{:x}-{:x}-{made}:{}:{written}",
+            "{:x}-{:x}-{made}:{}:{written}:{changed}",
             id.device,
             id.inode,
             meta.len()
@@ -174,8 +311,9 @@ pub fn file_stamp(file: &File) -> io::Result<String> {
 pub use os::write_atomic_cache_file;
 
 /// Make the empty file `file_name` in the cache folder `cache_dir` when no file there has that
-/// name, with the mode and owner the folder's other files are made with. Whatever is already at
-/// that name, a link included, is left as it is and never followed. Open the file with
+/// name. On Unix it is for this user alone, in a system cache too, whose other files every user
+/// may read: whoever may open a lock file may hold its lock. Whatever is already at that name, a
+/// link included, is left as it is and never followed. Open the file with
 /// [`open_verified_cache_file`], which checks it as it checks every other file of the cache.
 pub fn create_cache_file_if_absent(
     cache_dir: &Path,
@@ -194,7 +332,7 @@ pub fn create_cache_file_if_absent(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(posix::cache_file_mode(allow_system_cache));
+        options.mode(0o600);
         options.custom_flags(posix::create_open_flags());
     }
     match options.open(dir.join(file_name)) {
@@ -281,18 +419,19 @@ pub fn real_path(path: &Path) -> Option<PathBuf> {
 /// by a program may answer that a lock was taken without keeping it. On Linux and macOS the mark
 /// is this boot of this kernel, so a lock is trusted only by a process under the same kernel. On
 /// Windows the mark is empty when `folder` is on a fixed drive of this machine. `None` means no
-/// lock in `folder` can be trusted, so nothing there may be removed on a lock's word.
-pub fn lock_mark(folder: &Path) -> Option<String> {
+/// lock in `folder` can be trusted, so nothing there may be removed on a lock's word. An error
+/// means that no file is free to find out with.
+pub fn lock_mark(folder: &Path) -> io::Result<Option<String>> {
     #[cfg(unix)]
     {
         if !posix::keeps_locks(folder) {
-            return None;
+            return Ok(None);
         }
         posix::boot_id()
     }
     #[cfg(windows)]
     {
-        windows::on_fixed_drive(folder).then(String::new)
+        Ok(windows::on_fixed_drive(folder).then(String::new))
     }
 }
 
@@ -336,6 +475,14 @@ pub fn open_readonly_file(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Read a caller-supplied file of text via [`open_readonly_file`].
+pub fn read_file_text(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    open_readonly_file(path)?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// Read all bytes of a caller-supplied file via [`open_readonly_file`].
 pub fn read_file_bytes(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read;
@@ -367,12 +514,16 @@ mod lock_mark_tests {
 
     #[test]
     fn a_lock_is_trusted_on_the_local_temporary_folder_and_on_no_other_kind_of_filesystem() {
-        assert!(lock_mark(&std::env::temp_dir()).is_some_and(|m| !m.is_empty()));
+        assert!(
+            lock_mark(&std::env::temp_dir())
+                .unwrap()
+                .is_some_and(|m| !m.is_empty())
+        );
         // A filesystem the kernel makes up, which keeps no lock a sweep could trust.
         #[cfg(target_vendor = "apple")]
         let other = Path::new("/dev");
         #[cfg(target_os = "linux")]
         let other = Path::new("/proc");
-        assert_eq!(lock_mark(other), None);
+        assert_eq!(lock_mark(other).unwrap(), None);
     }
 }

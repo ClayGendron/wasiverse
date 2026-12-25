@@ -28,3 +28,8 @@ group = "six-smoke"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 
+[[expected]]
+id = "held-modules"
+group = "six-smoke"
+match = "assert 'html\\.parser' not in \\{"
+reason = "Python starts with the most used standard modules in memory, html.parser among them, and the test asks that nothing has imported it"

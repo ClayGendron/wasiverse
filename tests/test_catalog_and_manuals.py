@@ -19,7 +19,7 @@ from wasiverse import _artifacts
 from wasiverse._process import process
 
 from tests import manual_examples
-from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._fixtures import _wasiverse_test_env, artifacts_ready, require_built_guest
 from tests._install import built_command
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
@@ -244,6 +244,29 @@ def test_python_manual_examples_run_against_the_built_set(artifacts_ready: Path)
     print(f"ran {ran} examples from {len(files)} manuals (python)")
     assert failures == []
     assert ran >= 2
+
+
+def test_every_program_with_sqlite_carries_the_version_the_catalog_names(
+    artifacts_ready: Path,
+) -> None:
+    """Python, JavaScript, and the shell are each built from one SQLite. A program built before the
+    pin moved still says the old version, whatever the catalog and the pages say."""
+    require_built_guest("sqlite3", ("sqlite3.wasm",))
+    require_built_guest("js", ("js.wasm",))
+    want = next(p["version"] for p in _manifest()["programs"] if p["name"] == "sqlite3")
+    query = "select sqlite_version() as v"
+    script = (
+        'import { Database } from "bun:sqlite";'
+        f'console.log(new Database(":memory:").query("{query}").get().v)'
+    )
+    runs = {
+        "python": ["-c", "import sqlite3; print(sqlite3.sqlite_version)"],
+        "js": ["-e", script],
+        "sqlite3": ["-batch", ":memory:", query],
+    }
+    done = {name: wasiverse.run(name, argv) for name, argv in runs.items()}
+    said = {name: (r.exit_code, r.stdout.decode().strip()) for name, r in done.items()}
+    assert said == dict.fromkeys(runs, (0, want)), {n: r.stderr for n, r in done.items()}
 
 
 def test_command_line_manual_prints_the_same_bytes_and_refuses_unknown_names() -> None:

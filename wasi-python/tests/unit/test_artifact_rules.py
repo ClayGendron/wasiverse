@@ -85,7 +85,7 @@ PIN_FILES = {
     "OpenBLAS-0.3.34.tar.gz": b"openblas pin",
     "scikit_learn-1.9.1.tar.gz": b"scikit-learn pin",
     "seaborn-0.13.2.tar.gz": b"seaborn pin",
-    "reportlab-5.0.1-py3-none-any.whl": b"reportlab pin",
+    "reportlab-5.2.0-py3-none-any.whl": b"reportlab pin",
     "statsmodels-0.15.0.tar.gz": b"statsmodels pin",
     "formulaic-1.2.2-py3-none-any.whl": b"formulaic pin",
     "interface_meta-2.0.1-py3-none-any.whl": b"interface-meta pin",
@@ -202,7 +202,7 @@ PACKAGES = {
     "openblas": "0.3.34",
     "scikit-learn": "1.9.1",
     "seaborn": "0.13.2",
-    "reportlab": "5.0.1",
+    "reportlab": "5.2.0",
     "statsmodels": "0.15.0",
     "formulaic": "1.2.2",
     "interface-meta": "2.0.1",
@@ -985,7 +985,7 @@ def _reportlab_set(work: Path) -> tuple[Path, Path]:
     dl.mkdir()
     wheel = dl / assemble.REPORTLAB_WHEEL
     with zipfile.ZipFile(wheel, "w") as z:
-        z.writestr("reportlab-5.0.1.dist-info/licenses/LICENSE", RL_LICENCE)
+        z.writestr("reportlab-5.2.0.dist-info/licenses/LICENSE", RL_LICENCE)
         z.writestr("reportlab/graphics/barcode/__init__.py", SARNA + b"__all__ = ()\n")
         z.writestr("reportlab/pdfbase/_glyphlist.py", ADOBE + b"_names = {}\n")
         z.writestr("reportlab/graphics/barcode/qrencoder.py", QR + b"\nimport re\n")
@@ -998,7 +998,7 @@ def _reportlab_set(work: Path) -> tuple[Path, Path]:
     parts = assemble.wheel_licences(wheel) + assemble.reportlab_parts(dl)
     (d / "LICENSES" / "reportlab.txt").write_bytes(assemble.notice(parts))
     (d / "MANIFEST").write_text(
-        f"python 3.15.0\npackage reportlab 5.0.1\npin {sha(MIT)} {assemble.MIT_TEXT}\n"
+        f"python 3.15.0\npackage reportlab 5.2.0\npin {sha(MIT)} {assemble.MIT_TEXT}\n"
     )
     return d, wheel
 
@@ -1017,7 +1017,7 @@ def test_reportlab_notice_carries_its_third_party_parts(work) -> None:
 
     assemble = _assemble()
     notice.write_bytes(assemble.notice(assemble.wheel_licences(wheel)))
-    head = "reportlab-5.0.1-py3-none-any.whl: reportlab/"
+    head = "reportlab-5.2.0-py3-none-any.whl: reportlab/"
     files = (
         "graphics/barcode/__init__.py",
         "pdfbase/_glyphlist.py",

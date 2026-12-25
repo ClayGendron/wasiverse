@@ -255,7 +255,7 @@ LICENCE_COMPONENTS = (
     # python-calamine with what its carried patch changes and each crate it links beyond the others'
     "python-calamine",
 )
-# SQLite's package line is named as its pin names it (sqlite-autoconf 3540100 is SQLite 3.54.1).
+# SQLite's package line is named as its pin names it (sqlite-autoconf 3550000 is SQLite 3.55.0).
 PACKAGES = (
     "numpy",
     "pandas",

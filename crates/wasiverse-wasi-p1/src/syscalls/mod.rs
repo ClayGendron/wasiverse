@@ -20,7 +20,7 @@ mod poll_sock;
 
 pub use crate::fs::{WasiHostAccess, WasiHostReply, WasiHostRequest};
 
-use crate::fs::{FsError, FsReply, FsRequest, HandleFs};
+use crate::fs::{FsError, FsHandle, FsReply, FsRequest, HandleFs};
 use crate::state::{FdEntry, MountBackend, WasiState};
 use crate::types::Errno;
 use crate::words::{RefusedAt, RefusedCause};
@@ -299,25 +299,9 @@ pub(crate) async fn close_removed_handle<T: WasiHostAccess>(
             .wasi_mut()
             .try_charge_file_call(req.method_name());
     }
-    let again = match &req {
-        FsRequest::Close {
-            mount_id, handle, ..
-        } => Some(FsRequest::close(*mount_id, *handle, false)),
-        _ => None,
-    };
-    let given_up_before = caller.data().event_given_up();
     let commits = matches!(req, FsRequest::Close { commit: true, .. });
     let write_at = (commits && held_writes).then_some(RefusedAt::Close);
-    let sent = send_fs(caller, mount_idx, req, record_paths, write_at).await;
-    if let Some(again) = again
-        && !given_up_before
-        && caller.data().event_given_up()
-    {
-        // The caller gave up this close while it waited, so it never reached the mount. The
-        // handle is closed again, keeping nothing, so the mount can let go of it.
-        let _ = dispatch_raw(caller, mount_idx, again).await;
-    }
-    sent
+    send_fs(caller, mount_idx, req, record_paths, write_at).await
 }
 
 /// Send a call that has been charged, read the interrupt after a call on a served mount, and
@@ -331,9 +315,26 @@ async fn send_fs<T: WasiHostAccess>(
     write_at: Option<RefusedAt>,
 ) -> WasmtimeResult<Result<FsReply, Errno>> {
     let method = req.method_name();
+    let mount_id = req.mount_id();
+    let closes = match &req {
+        FsRequest::Close { handle, .. } => Some(*handle),
+        _ => None,
+    };
+    let given_up_before = caller.data().times_given_up();
     let raw = dispatch_raw(caller, mount_idx, req).await;
-    if is_host_mount(caller, mount_idx) {
-        caller.data().check_interrupted()?;
+    if let Some(handle) = closes
+        && was_given_up(caller, given_up_before, &raw)
+    {
+        discard_handle(caller, mount_idx, mount_id, handle).await;
+    }
+    if is_host_mount(caller, mount_idx)
+        && let Err(stop) = caller.data().check_interrupted()
+    {
+        if let Ok(FsReply::Opened(opened)) = &raw {
+            // The program never gets this file, so no ending of the run would close it.
+            discard_handle(caller, mount_idx, mount_id, opened.handle).await;
+        }
+        return Err(stop);
     }
     match raw {
         Ok(reply) => Ok(Ok(reply)),
@@ -350,6 +351,35 @@ async fn send_fs<T: WasiHostAccess>(
     }
 }
 
+/// Whether the caller gave up the call that `reply` is for, having been given up on `before`
+/// times when it was made. The call then never reached the mount.
+fn was_given_up<T: WasiHostAccess>(
+    caller: &Caller<'_, T>,
+    before: u64,
+    reply: &Result<FsReply, FsError>,
+) -> bool {
+    caller.data().times_given_up() != before
+        && matches!(reply, Err(e) if !e.is_fault && e.errno == Errno::Canceled)
+}
+
+/// Close `handle` on its mount, keeping nothing. A close the caller gives up is made again, so
+/// the mount can let go of the file.
+pub(crate) async fn discard_handle<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    mount_idx: usize,
+    mount_id: u32,
+    handle: FsHandle,
+) {
+    loop {
+        let before = caller.data().times_given_up();
+        let req = FsRequest::close(mount_id, handle, false);
+        let reply = dispatch_raw(caller, mount_idx, req).await;
+        if !was_given_up(caller, before, &reply) {
+            return;
+        }
+    }
+}
+
 pub(crate) async fn dispatch_raw<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     mount_idx: usize,
@@ -362,7 +392,14 @@ pub(crate) async fn dispatch_raw<T: WasiHostAccess>(
     if let Some(fs) = inline {
         exec_inline(&fs, &req)
     } else {
+        let given = match &req {
+            FsRequest::Write { data, .. } => data.len() as u64,
+            _ => 0,
+        };
         match yield_to_host(caller, WasiHostRequest::Fs(req)).await {
+            WasiHostReply::Fs(Ok(FsReply::Written(count))) => {
+                caller.data_mut().wasi_mut().checked_count(count, given)
+            }
             WasiHostReply::Fs(res) => sized(res),
             _ => Err(FsError::fault(
                 Errno::Io,

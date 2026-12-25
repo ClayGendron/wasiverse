@@ -4,7 +4,6 @@ test_dbm_dumb
 test_dbm_gnu
 test_dbm_ndbm
 test_dbm_sqlite3
-test_file_eintr
 test_filecmp
 test_fileinput
 test_fileutils
@@ -13,13 +12,16 @@ test_glob
 test_importlib
 test_io.test_bufferedio
 test_io.test_file
+test_io.test_file_eintr
 test_io.test_fileio
+test_io.test_free_threading
 test_io.test_general
 test_io.test_largefile
 test_io.test_memoryio
 test_io.test_signals
 test_io.test_textio
 test_io.test_univnewlines
+test_io.test_winconsoleio
 test_linecache
 test_logging
 test_mailbox

@@ -1,0 +1,4 @@
+# The published faults release/advisories.py lets stand, one a line, each with why it does not
+# reach a user of wasiverse. A line whose fault no longer applies fails the job, so it is removed.
+#
+# GHSA-xxxx-xxxx-xxxx The function it is in is not called.

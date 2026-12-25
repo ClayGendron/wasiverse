@@ -8,7 +8,7 @@ The `wasiverse` crate runs the catalog's programs from Rust. The catalog is the 
 cargo add wasiverse
 ```
 
-The crate builds with Rust 1.97 or later, on any platform that Rust and Wasmtime support. Its default features also build the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, `cranelift` compiles them, and `cache` keeps the compiled programs on disk for the next process.
+The crate builds with Rust 1.98 or later, on any platform that Rust and Wasmtime support. Its default features also build the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, `cranelift` compiles them, and `cache` keeps the compiled programs on disk for the next process. `pooling` builds the pool that `WasiverseOptions::pooling` turns on. Without that feature the option does nothing.
 
 A program may make Wasmtime engines of its own beside wasiverse's, before or after its first call, when they use the same Wasmtime as wasiverse. On macOS, set `Config::macos_use_mach_ports(false)` on each, as wasiverse does. Wasmtime panics when two engines in one process catch faults in different ways.
 
@@ -19,7 +19,7 @@ default-features = false
 features = ["cache", "cranelift", "download"]
 ```
 
-The crate is blocking and needs no async runtime. In async code, run a call on your runtime's blocking pool, such as `tokio::task::spawn_blocking`.
+The crate is blocking and needs no async runtime. In async code, run a call on a thread that may block, such as one of `tokio::task::spawn_blocking`. A server that runs many small programs does better with a few threads of its own that take the requests in turn, as [Many Calls at Once](#many-calls-at-once) shows. A blocking pool starts many more threads than there are processors, and they slow each other.
 
 ## Download, Then Run
 
@@ -147,7 +147,7 @@ true
 
 ## Mounts
 
-A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `Mount::read_only(source, sandbox_path)` makes one, and `Mount::writable` lets the program write in it. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are part of this crate's API and change only as the rest of it does. A request names its mount by a `MountId` and an open file by an `FsHandle`, the number your provider gave it at the open. A provider builds them with their constructors, such as `FileStat::regular` and `DirPage::new`, and a `match` on a request needs a last arm for the rest. To test a provider, build each request with the constructor named for its operation, such as `FsRequest::open` or `FsRequest::stat_path`, and hand it to `serve`. An arm that names the fields of a request, an event, or an error the library makes ends with `..`, since each can gain a field. Paths in the map are relative to the mount. A run or a session refuses a path the mount would lose, or that a program could never open, before any work, and the files count against `max_staged_bytes`, as [Memory Sources](sandbox.md#memory-sources) says. A zip mount's compressed files count against it too, each from the program's open to its close. Rust has no provider that answers by path, as Python's and Node's do, so a Rust caller serves a mount of its own by the handle protocol.
+A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `Mount::read_only(source, sandbox_path)` makes one, and `Mount::writable` lets the program write in it. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are part of this crate's API and change only as the rest of it does. A request names its mount by a `MountId` and an open file by an `FsHandle`, the number your provider gave it at the open. A provider builds them with their constructors, such as `FileStat::regular` and `DirPage::new`, and a `match` on a request needs a last arm for the rest. To test a provider, build each request with the constructor named for its operation, such as `FsRequest::open` or `FsRequest::stat_path`, and hand it to `serve`. An arm that names the fields of a request, an event, or an error the library makes ends with `..`, since each can gain a field. Paths in the map are relative to the mount. A run or a session refuses a path the mount would lose, or that a program could never open, before any work, and the files count against `max_staged_bytes`, as [Memory Sources](sandbox.md#memory-sources) says. A zip mount's compressed files that are open count against it too, apart from the memory mounts. Rust has no provider that answers by path, as Python's and Node's do, so a Rust caller serves a mount of its own by the handle protocol.
 
 ```rust
 use std::collections::BTreeMap;
@@ -412,11 +412,11 @@ fn main() -> Result<(), wasiverse::Error> {
 np.int64(245)
 ```
 
-`Results::Figures` also returns each Matplotlib figure the program shows, as a display whose `image/png` is `DisplayData::Bytes`. Matplotlib needs a folder it can write to. `root: Some(Root::Private)` gives the program a new private folder as `/`, removed when the run ends.
+`Results::Figures` also returns each Matplotlib figure the program shows, as a display whose `image/png` is `DisplayData::Bytes`.
 
 ```rust
 use wasiverse::results::{DisplayData, Results};
-use wasiverse::{Root, RunOptions, Wasiverse};
+use wasiverse::{RunOptions, Wasiverse};
 
 const CODE: &str = r#"
 import matplotlib.pyplot as plt
@@ -428,10 +428,8 @@ plt.show()
 
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
-    // Matplotlib needs a writable folder, and a private root gives it one
     let mut opts = RunOptions::default();
     opts.results = Results::Figures;
-    opts.root = Some(Root::Private);
     let done = wv.run("python", &["-c", CODE], opts)?;
     for display in &done.displays {
         if let Some(DisplayData::Bytes(png)) = display.get("image/png") {
@@ -554,6 +552,8 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 
 `run_wasm` and `start_wasm` compile the file before the program starts. The file is trusted to compile, as [Limits](sandbox.md#limits) explains. The two `max_wasm_` fields of `RunOptions` refuse a file before it is compiled, with `Error::Invalid`.
 
+A file of your own is compiled once and kept in the process's memory, and nothing of it is written to the cache folder. Callers who want the same file at once wait for one compile. Each run hashes the file to find its compiled form, so a large file costs a little at every run. The process keeps the files used last, up to 128 MiB of them, and on Linux no more than half as many as it may have files open.
+
 ### Fields of `RunOptions`
 
 | Field | What it does | Default |
@@ -579,7 +579,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `on_host_call` | An `OnHostCall`, your function that answers each host call. It takes the request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
 | `allow_host_call` | Lets a WebAssembly file of your own that imports the host call start with no `on_host_call` and no `tools`. Its calls are then told there is no host. Without it, such a file is refused before it starts. A catalog program's entry decides this for it | `false` |
 | `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |
-| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes, with a zip mount's compressed files while they are open | the smaller of `max_memory_bytes` and 64 MiB |
+| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes, and apart from those on a zip mount's compressed files while they are open | the smaller of `max_memory_bytes` and 64 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run. One cancelled before the run starts stops it before any of its code runs, with `stopped` set to `Cancelled` | none |
 | `snapshot` | A `Snapshot` to start from, and [a run can start from one of `python` alone](run-or-session.md) | none |
@@ -587,8 +587,8 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `local_imports` | Let a Python script import the files beside it | `false` |
 | `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
 | `entrypoint` | Where a WebAssembly file of your own starts, for `run_wasm` | its command |
-| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
-| `max_wasm_function_cost` | The highest estimated compile cost of one function of that file, as [Limits](sandbox.md#limits) says | 1,000 |
+| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles, and the largest program of a catalog of your own a run compiles | 128 MiB |
+| `max_wasm_function_cost` | The highest estimated compile cost of one function of such a file, as [Limits](sandbox.md#limits) says | 1,000 |
 
 `opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `Determinism::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 
@@ -644,7 +644,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `Run::running_calls` | The run's `tools::RunningCalls` |
 | `Run::wait_limit` | How long you may wait on the gate or the tool the last step handed out before you answer `Answer::Timeout`. `None` when nothing bounds it |
 | `Next::Event`, `Next::Done` | What a step came to, an `Event` for your code or the run's `Completed` |
-| `Event::HostCall` | The program sent a raw request. Answer with `Answer::HostCall` |
+| `Event::HostCall` | The program sent a raw request. Answer with `Answer::HostCall`, or with `Answer::Timeout` once you stop waiting at the end of the run's time |
 | `Event::Gate` | A tool call that passed its checks waits for the gate. Answer with `Answer::Gate` |
 | `Event::Tool` | A tool call the gate allowed, or that has no gate, waits for its tool. Answer with `Answer::Tool`, or with `Answer::Timeout` or `Answer::Cancelled` once you stop waiting for it |
 | `Event::File` | A file operation, an `FsRequest`, under a mount your code serves, named by its `sandbox_path`. Answer with `Answer::File` |
@@ -653,7 +653,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `Answer::File` | The result of a file operation, an `FsReply` or an `FsError` |
 | `Answer::Gate` | The gate's verdict. `Ok(true)` allows the call, `Ok(false)` refuses it, and `Error::ToolDenied` or `Error::ToolError` refuses it with that message |
 | `Answer::Tool` | The tool's result. `Error::ToolError` fails the call with its message, `Error::ToolDenied` refuses it, and any other error answers "(internal error)" |
-| `Answer::Timeout` | The call ran out of time. The program is answered `timeout` |
+| `Answer::Timeout` | The call ran out of time. A tool call is answered `timeout`. A file operation and a raw request have no limit but the run's, so the run or the turn stops there, `timeout` |
 | `Answer::Cancelled` | The call was cancelled. The program is answered `cancelled` |
 | `Answer::Ended` | The call ended with an outcome of your own. It holds `kind`, one of the protocol's kinds of failure, the `message` the program reads, the `fault` the record keeps, and `abandoned`, whether the tool was left running |
 | `Session::start`, `Session::step`, `Session::answer` | The same for a session's turn. `start` begins the turn, and `step` and `answer` go on as a run's do |
@@ -662,7 +662,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 
 | Type | What it holds |
 |---|---|
-| `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps 16 slots ready, each for a run of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach. `trust_copied_cache` loads a cache copied from another folder or host |
+| `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps 16 slots ready, each for a run or an open session of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach. `trust_copied_cache` loads a cache copied from another folder or host |
 | `Cache` | Where compiled programs are kept. `Cache::Default` is `$WASIVERSE_CACHE` or your platform's folder, `Cache::Folder(path)` is a folder of yours, and `Cache::Off` compiles each program at its first use in the process |
 | `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
 | `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |
@@ -673,7 +673,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `MountSource` | `Memory(map)`, files by their path in the mount, `Zip(path)`, the files of a zip archive, read-only, or `Provider(provider)`, your own `HandleFileProvider` |
 | `Root` | `Root::Private`, a new private folder removed when the run or the session ends, or `Root::Folder(path)`, a folder of yours, writable |
 | `HandleFileProvider` | Your code that serves a mount, by open handle, through `serve` |
-| `FsRequest`, `FsReply`, `FsError`, `Errno`, `AccessMode`, `OpenFlags`, `FdFlags`, `OpenedHandle`, `WriteTarget`, `TimeSpec`, `FileStat`, `FileType`, `DirEntry`, `DirPage`, `MountId`, `FsHandle` | What a `HandleFileProvider` reads and answers. `FsRequest` is one file operation, and `FsReply` its answer. Each kind of request has a constructor named for its operation, to build one in a test: `FsRequest::open`, `read_at`, `write`, `set_size`, `set_flags`, `stat_handle`, `sync`, `close`, `readdir_page`, `stat_path`, `mkdir`, `remove`, `rmdir`, `rename`, `set_times`, `readlink`, `symlink`, and `link`. Each takes the `MountId` first. A `MountId` names a mount, and an `FsHandle` an open file, by the number your provider gave it at the open. `method_name()` names a request, and `mount_id()` gives its mount's `MountId`. `FsError::errno(e)` answers with an `Errno`, such as `Errno::NoEnt`, as a file system would. `FsError::fault(e, reason)` marks an answer your code got wrong, and `is_fault()` tells the two apart. `Errno::from_io_error`, `from_u16`, `as_u16`, and `as_i32` turn an errno to and from other forms. `AccessMode`'s `allows_read()` and `allows_write()` say what an open may do, and `FdFlags` holds `append`, `dsync`, `nonblock`, `rsync`, and `sync`. `FileStat` holds `dev`, `ino`, `file_type`, `nlink`, `size`, and the times `atim_ns`, `mtim_ns`, and `ctim_ns`, and `normalized()` gives it with fixed times. `FileType::as_u8` is WASI's number for a kind. A `DirPage` holds `entries` and the `next_cursor`. The others are the parts of a request and of its reply |
+| `FsRequest`, `FsReply`, `FsError`, `Errno`, `AccessMode`, `OpenFlags`, `FdFlags`, `OpenedHandle`, `WriteTarget`, `TimeSpec`, `FileStat`, `FileType`, `DirEntry`, `DirPage`, `MountId`, `FsHandle` | What a `HandleFileProvider` reads and answers, as [Provider Requests](provider-requests.md) lists. `FsRequest` is one file operation, and `FsReply` its answer. Each kind of request has a constructor named for its operation, to build one in a test: `FsRequest::open`, `read_at`, `write`, `set_size`, `set_flags`, `stat_handle`, `sync`, `close`, `readdir_page`, `stat_path`, `mkdir`, `remove`, `rmdir`, `rename`, `set_times`, `readlink`, `symlink`, and `link`. Each takes the `MountId` first. A `MountId` names a mount, and an `FsHandle` an open file, by the number your provider gave it at the open. `method_name()` names a request, and `mount_id()` gives its mount's `MountId`. `FsError::errno(e)` answers with an `Errno`, such as `Errno::NoEnt`, as a file system would. `FsError::fault(e, reason)` marks an answer your code got wrong, and `is_fault()` tells the two apart. `Errno::from_io_error`, `from_u16`, `as_u16`, and `as_i32` turn an errno to and from other forms. `AccessMode`'s `allows_read()` and `allows_write()` say what an open may do, and `FdFlags` holds `append`, `dsync`, `nonblock`, `rsync`, and `sync`. `FileStat` holds `dev`, `ino`, `file_type`, `nlink`, `size`, and the times `atim_ns`, `mtim_ns`, and `ctim_ns`, and `normalized()` gives it with fixed times. `FileType::as_u8` is WASI's number for a kind. A `DirPage` holds `entries` and the `next_cursor`. The others are the parts of a request and of its reply |
 | `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn. A `FileFault` holds the `method`, the `path`, and the `error`. A `RefusedWrite` holds the `mount`, the `method`, the `paths`, the `errno`, `at`, a `RefusedAt`, and `cause`, a `RefusedCause` |
 | `StopReason`, `SessionEnd`, `ShutdownOutcome`, `RefusedAt`, `RefusedCause` | Why a program was stopped, why a session ended, how its shutdown went, and where and why a write was refused, as [the table below](#the-words-of-an-ending) lists. Each case's `as_str()` is the word Python and Node give, and so is its `Display`. A stored word parses back with `str::parse` to the case that gave it. Any other text is refused with `UnknownWord`. So is a trap's text or a working directory's line, unless that text is itself a fixed word, which parses as that word's case. So an `Ok` is always a fixed case. A trap carries its text as `StopReason::Trap { message, .. }`, and a working directory not entered carries the program's line as `SessionEnd::CwdNotEntered { line, .. }`. Only the library makes these two, so a `match` reads them with `..` and cannot build them. Each is `#[non_exhaustive]`, so a `match` on one has a `_` arm |
 | `Session` | `run`, `start`, `step`, `answer`, `abandon`, `snapshot`, `close`, `request_close`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |

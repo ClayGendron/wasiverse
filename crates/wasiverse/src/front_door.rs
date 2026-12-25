@@ -16,8 +16,6 @@ use crate::snapshot::Snapshot;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
-#[cfg(feature = "download")]
-use wasiverse_catalog::CatalogManifest;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, PoolConfig};
@@ -119,7 +117,8 @@ pub struct WasiverseOptions {
     /// is compiled again. A compiled program is native code, so with this on a copied cache is as
     /// trusted as a program you run: copy only a cache you made, from a place only you can write.
     pub trust_copied_cache: bool,
-    /// Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand.
+    /// Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand. It
+    /// does nothing in a build without the crate's feature `pooling`, which is on by default.
     pub pooling: bool,
     /// Host folders no writable grant may reach, beside the store, the default store, and the
     /// compile caches, which are always kept: a binding's own folder, for one.
@@ -350,7 +349,7 @@ impl Wasiverse {
         if self.engine.module_cache().cache_dir().is_none() {
             return false;
         }
-        let attested = CatalogManifest::embedded().is_ok_and(|m| &m == self.store.manifest());
+        let attested = self.store.has_built_in_catalog();
         #[cfg(feature = "test-switches")]
         let attested = attested || self.test_catalog_cache;
         attested
@@ -470,11 +469,15 @@ impl Wasiverse {
             results: opts.results,
         };
         python.check_store(&self.store, &entry)?;
+        let limits = crate::lower::program_limits(&self.store, &opts)?;
         let mut guest_args = python.run_args();
         guest_args.extend(argv);
         let python_judge = python.judge(&opts.grants);
         let engine = self.engine_for(&opts.determinism)?;
         let mut started = Started::new(opts, guest_args)?;
+        if started.is_cancelled() {
+            return Ok(started.into_cancelled_run());
+        }
         let judge = self.judge(python_judge, started.scratch.as_ref());
         let prepared = program::prepare_run_judged(
             engine,
@@ -485,6 +488,7 @@ impl Wasiverse {
             &mut started.cfg,
             started.snapshot.as_ref(),
             started.writable_home,
+            limits,
         )?;
         started.into_run(engine, prepared.pre, Some(prepared.grant_guard))
     }
@@ -536,6 +540,9 @@ impl Wasiverse {
         let mut started = Started::new(opts, argv)?;
         started.cfg.entrypoint = entrypoint;
         let links_door = links_door || started.cfg.host_door_enabled;
+        if started.is_cancelled() {
+            return Ok(started.into_cancelled_run());
+        }
         let pre = engine
             .prepare_arbitrary_wasm(wasm, links_door, Some(&limits))
             .map_err(Error::from_core)?;
@@ -593,7 +600,9 @@ impl Wasiverse {
         let call = crate::lower::Call::of_session(opts);
         let target = Target::Snapshot(program, None);
         crate::lower::refuse_program_call(self.store.manifest(), target, &call)?;
-        listing::package_imports(&self.packages(program)?, packages)
+        let listed = self.packages(program)?;
+        let starts = listing::snapshot_imports(&self.store)?;
+        listing::package_imports(&listed, &starts, packages)
     }
 
     /// Check that `image` can start a session here, and a run of any program but `js` and `perl`,
@@ -649,10 +658,23 @@ fn with_snapshot_deadline(mut opts: SessionOptions) -> SessionOptions {
 }
 
 impl Started {
+    /// Whether the caller cancelled the run already. Nothing is compiled for it then: nothing
+    /// stops a compile once it starts, and the caller waits for no result of the program's.
+    fn is_cancelled(&self) -> bool {
+        self.setup
+            .cancel
+            .as_ref()
+            .is_some_and(crate::CancelHandle::is_cancelled)
+    }
+
+    fn into_cancelled_run(self) -> Run {
+        Run::never_started(self.setup, self.callbacks, self.scratch)
+    }
+
     fn into_run(
         mut self,
         engine: &SandboxEngine,
-        pre: wasiverse_core::wasmtime::InstancePre<wasiverse_core::step::StoreState>,
+        pre: impl Into<wasiverse_core::Prelinked>,
         guard: Option<wasiverse_core::grants::ActiveGrantGuard>,
     ) -> Result<Run, Error> {
         self.setup.deadline_at = self
@@ -685,6 +707,7 @@ fn download_failed(program: &str, e: wasiverse_store::Error) -> Error {
 #[cfg(all(test, feature = "download"))]
 mod tests {
     use super::*;
+    use wasiverse_catalog::CatalogManifest;
 
     fn front_door(manifest: CatalogManifest, cache_dir: Option<&std::path::Path>) -> Wasiverse {
         let store = tempfile::TempDir::new().unwrap();

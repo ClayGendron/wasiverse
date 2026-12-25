@@ -1,13 +1,13 @@
 /* python.wasm's entry points as a WASI reactor.
  *
  *   _initialize       the reactor runtime's constructor pass (registers the builtin modules)
- *   wizer.initialize  run once by Wizer at build time: a live interpreter with the stdlib's
- *                     bootstrap imported and no package (PREIMPORT)
- *   run               one program per instance: argv and the environment from WASI, then finalize
- *                     (on the snapshot, after undoing the freeze, as shutdown does)
+ *   wizer.initialize  run once by Wizer at build time: a live interpreter with the stdlib modules
+ *                     of PREIMPORT imported and no package
+ *   run               one program per instance: argv and the environment from WASI, then the
+ *                     call's end (end_call)
  *   turn              one turn of a session: code from host_alloc'd memory, the interpreter kept
  *   turn_input        the next turn's stdin, from host_alloc'd memory, held until that turn
- *   shutdown         a session's end: Python's own shutdown (atexit, finalization), once
+ *   shutdown         a session's end: the same end, once
  *   prepare           code from host_alloc'd memory run once in a snapshot instance that has run
  *                     nothing, with the clocks and entropy pinned, then the instance left as
  *                     wizer.initialize leaves the snapshot: the host reads its memory whole as a
@@ -17,13 +17,12 @@
  *                     checkpoint(0) puts the live instance back as it was; an instance the image
  *                     is copied into resumes as a fresh start at its first run or turn
  *
- * run and turn exclude each other in one instance. A turn never finalizes;
- * only shutdown does, and after it every export refuses. In a prepared instance (an image's), run
- * and shutdown end the call without Python's teardown of every module the image holds.
- * After run or shutdown finalized, every export refuses, running no Python, and the host discards
- * the instance: teardown frees nothing (free_nothing_at_teardown), and its hook stays in place
- * after Py_FinalizeEx. A later export that ran code after teardown would have to put the saved
- * allocators back first.
+ * run and turn exclude each other in one instance. A turn never ends the call; only shutdown
+ * does. run and shutdown end it through _reactor._end: the exit handlers run, what the program
+ * made is finalized, and its files and streams are flushed. The interpreter itself is not taken
+ * down, since the host discards the instance at once, and emptying every module that the
+ * interpreter holds is most of what a small run would cost. After run or shutdown every export
+ * refuses, running no Python.
  * The argument handling is Python (recipes/reactor_bootstrap.py), compiled at build time into
  * reactor_bootstrap.h (scripts/freeze_bootstrap.py, step 60) and loaded as the module `_reactor`
  * when the interpreter starts, so no start compiles source and a snapshot carries it ready to call.
@@ -44,6 +43,8 @@
 #include <wasi/api.h>
 #include <wasi/libc.h>
 
+#include "finalizers.h"
+#include "image_memory.h"
 #include "reactor_bootstrap.h"
 #include "zip_directory.h"
 #include "zip_resources.h"
@@ -64,12 +65,26 @@ static const struct _frozen recipe_modules[] = {
     {NULL, NULL, 0, 0},
 };
 
-/* What the snapshot pre-imports: the stdlib's bootstrap, no package, for every package now and
- * later. This #define is the list's one source: MANIFEST's x-preimport line is read from it
+/* What the snapshot pre-imports, so that no run pays for it: the stdlib's bootstrap, what the
+ * reactor itself imports for a script and for an error, and the stdlib modules that programs and
+ * the packages import most, then what tools, results, and displays need. No package is here, since
+ * each would raise every run's least memory.
+ * This #define is the list's one source: MANIFEST's x-preimport line is read from it
  * (scripts/assemble_artifacts.py). The #ifndef is for stand-ins built by hand; no build step
  * overrides it. */
 #ifndef PREIMPORT
-#define PREIMPORT "import encodings, io, os, sys, json, csv, re, _colorize"
+#define PREIMPORT \
+    "import encodings, io, os, sys, json, csv, re, _colorize, _strptime, _zip_resources, " \
+    "argparse, ast, asyncio, base64, bisect, calendar, cmath, concurrent.futures, configparser, " \
+    "contextlib, copy, dataclasses, datetime, decimal, difflib, email.message, email.policy, " \
+    "enum, fractions, functools, glob, gzip, hashlib, heapq, hmac, html.parser, http.client, " \
+    "importlib.metadata, importlib.resources, importlib.resources._adapters, inspect, " \
+    "itertools, linecache, logging, math, " \
+    "numbers, operator, pathlib, pickle, pkgutil, platform, pprint, queue, random, runpy, " \
+    "secrets, shutil, signal, sqlite3, statistics, string, struct, tarfile, tempfile, textwrap, " \
+    "threading, time, tokenize, tomllib, traceback, types, typing, unicodedata, urllib.request, " \
+    "uuid, warnings, weakref, xml.etree.ElementTree, zipfile, zlib, zoneinfo, " \
+    "host._calls, host.display"
 #endif
 
 /* While pinned, the C runtime's reads of the clocks, of entropy (PIN_CLOCKS) and of file metadata
@@ -222,14 +237,9 @@ static int prepared = 0;
  * it means "resume at the first run or turn". */
 static int imageable = 0;
 static int checkpointing = 0;
-/* Strong references the C side calls through, so replacing _reactor.turn or gc.unfreeze, or
- * deleting the module, changes nothing. On the
- * snapshot, wizer.initialize takes unfreeze_function before any guest code exists, and run or
- * shutdown (never both: they exclude each other per instance) calls it once. */
+/* Strong references the C side calls through, taken as the interpreter starts, so a program that
+ * replaces _reactor.turn or _reactor._end, or deletes the module, changes nothing. */
 static PyObject *turn_function = NULL;
-static PyObject *unfreeze_function = NULL;
-/* _reactor._end, taken by prepare before the host's code runs: a prepared instance's run and
- * shutdown end through it. */
 static PyObject *end_function = NULL;
 /* The next turn's stdin, given by turn_input: a host_alloc buffer held until that turn copies it
  * into a bytes and frees it, or until a second turn_input, shutdown or prepare frees it.
@@ -261,12 +271,13 @@ clear_unused_stack(void)
     }
 }
 
-/* Memory a session keeps back while a turn runs, so a turn after one that filled the heap can
- * still parse its code: taken at a turn's start when not held, and let go only when the turn's
- * compile or code raises MemoryError (_reactor._let_go), so a turn on a heap with room never
- * takes it again. A turn's parse and run after a heap filled to its last bytes needed 64 KiB in
- * the measurement; this is four times that. malloc, not a Python object: nothing zeroes it, and
- * every allocator in this build is malloc's. */
+/* Memory kept back while a program runs, so a turn after one that filled the heap can still parse
+ * its code, and a call can end with the heap full. It is taken at a run's or a turn's start when
+ * not held, and let go only when a turn's compile or code raises MemoryError (_reactor._let_go)
+ * and at the call's end, so a turn on a heap with room never takes it again. A turn's parse and run
+ * after a heap filled to its last bytes needed 64 KiB in the measurement; this is four times that.
+ * malloc, not a Python object: nothing zeroes it, and Python's own allocator turns to malloc for
+ * each object once it can have no more memory. */
 #define RESERVE_BYTES ((size_t)256 * 1024)
 static void *reserve = NULL;
 
@@ -299,318 +310,59 @@ forget_cwd(PyObject *module, PyObject *unused)
     Py_RETURN_NONE;
 }
 
+/* Flush sys.stdout and sys.stderr as Py_FinalizeEx does (Python/pylifecycle.c, flush_std_files):
+ * one that is closed is passed over, a stdout that fails is reported as an exception ignored, and
+ * either that fails makes this False. The interpreter's own two follow when the program put others
+ * in their place, for what it wrote to them before. A program can take the buffer out of one of
+ * those for a stream of its own, and there is nothing left in it to flush then. That is a failure
+ * only of the stream the program left as sys.stdout or sys.stderr, told once: with `again` true,
+ * the interpreter's own are back there. */
+static PyObject *
+flush_standard(PyObject *module, PyObject *again)
+{
+    static const char *const names[] = {"stdout", "stderr", "__stdout__", "__stderr__"};
+    int ok = 1;
+    for (int i = 0; i < 4; i++) {
+        PyObject *stream = PySys_GetObject(names[i]); /* borrowed */
+        if (stream == NULL || stream == Py_None
+            || (i >= 2 && stream == PySys_GetObject(names[i - 2]))) {
+            continue;
+        }
+        Py_INCREF(stream); /* its own flush can put another in its place */
+        PyObject *closed = PyObject_GetAttrString(stream, "closed");
+        int detached = closed == NULL && (i >= 2 || again == Py_True);
+        int shut_already = closed != NULL ? PyObject_IsTrue(closed) : detached;
+        Py_XDECREF(closed);
+        PyErr_Clear();
+        if (shut_already <= 0) {
+            PyObject *done = PyObject_CallMethod(stream, "flush", NULL);
+            if (done == NULL) {
+                if (i % 2 == 0) {
+                    PyErr_FormatUnraisable("Exception ignored while flushing sys.%s", names[i]);
+                }
+                PyErr_Clear();
+                ok = 0;
+            }
+            Py_XDECREF(done);
+        }
+        Py_DECREF(stream);
+    }
+    return PyBool_FromLong(ok);
+}
+
 static PyMethodDef reactor_functions[] = {
-    {"_let_go", let_go, METH_NOARGS, "Let the turn's reserve go: True if one was held."},
+    {"_let_go", let_go, METH_NOARGS, "Let the reserve go: True if one was held."},
+    {"_flush_standard", flush_standard, METH_O, "Flush the standard streams: False if one failed."},
+    {"_finalize", finalize_made, METH_O, "Run the finalizers of all the call made."},
     {"_forget_cwd", forget_cwd, METH_NOARGS, "Put the working directory back to '/', no file call."},
     {NULL, NULL, 0, NULL},
 };
-
-/* Teardown frees nothing. Py_FinalizeEx runs whole, every finalizer in CPython's order, but the
- * memory it gives back is not returned to the allocator: the instance is discarded at once, so
- * that work has no effect. Just before Py_FinalizeEx, free_nothing_at_teardown() puts a hook over
- * the raw, mem and object domains (PyMem_SetAllocator, wrapping the allocator each had; in this
- * build all three are the C library's malloc, since there is no pymalloc and no free threading,
- * and the isolated configuration ignores PYTHONMALLOC). Its malloc, calloc and realloc call the
- * saved allocator. Its free does too until it first finds Py_IsFinalizing() true: CPython sets
- * that only once every atexit handler and pending call has run, so they free as before. From then
- * on (armed) a freed block is not freed but threaded onto its domain's list through its first
- * word, where dlmalloc's own free writes its link: every dlmalloc chunk on wasm32 has 12 usable
- * bytes, and a zero-size request takes a whole chunk.
- *
- * A budget keeps teardown's memory within TEARDOWN_BUDGET of what it uses today, for every
- * allocator. The link wraps the C library's allocators (scripts/steps/60_link.sh: malloc,
- * calloc, realloc, aligned_alloc, posix_memalign and musl's __libc_malloc and __libc_calloc),
- * so Python's domains, numpy's data, sqlite, OpenBLAS's emulated mmap, host_alloc and C++'s
- * operator new are all counted. Unarmed, a wrapper checks one flag. Armed, it adds the chunk the
- * request takes in dlmalloc (the request plus its 4-byte header, rounded up to 16, at least 16;
- * plus the alignment for an aligned request; a calloc's product saturating; a realloc's new size,
- * so a shrink counts too): an over-count, which is safe. Before an allocation that would take the
- * count past the budget, and after one that gets NULL, every list is freed (drained) and frees
- * run as before for the rest of the call; a NULL is then tried once more. A failed realloc leaves
- * its block valid, so its retry is sound. A double free traps at the drain, where natively it
- * traps at the second free.
- *
- * The hook stays after Py_FinalizeEx. That is safe only because nothing runs in the instance
- * afterwards: after run or shutdown finalized, every export refuses, running no Python, and the
- * host discards the instance. An export that ran code after teardown would have to put the saved
- * allocators back first. tracemalloc puts back the allocators it saved when it stops, after which
- * frees run as before; a program that is tracing at the end gets no hook at all, since stopping
- * would strand the lists. One thread runs (the guest imports no thread-spawn and its memory is not
- * shared) and wasip1 delivers no asynchronous signal, so plain statics suffice. */
-#define TEARDOWN_BUDGET ((size_t)1 << 20)
-
-enum { FREES_RUN, FREES_SKIPPED, FREES_RUN_AGAIN };
-static int teardown_phase = FREES_RUN; /* FREES_RUN until armed; FREES_RUN_AGAIN is never left */
-static size_t teardown_taken = 0;      /* the chunks counted while armed */
-
-struct skipping_domain {
-    PyMemAllocatorEx saved;
-    void *skipped; /* the blocks not freed, each holding the next one's address */
-};
-static struct skipping_domain skipping[3];
-
-static void
-drain_skipped(void)
-{
-    teardown_phase = FREES_RUN_AGAIN;
-    for (int i = 0; i < 3; i++) {
-        void *block = skipping[i].skipped;
-        skipping[i].skipped = NULL;
-        while (block != NULL) {
-            void *next = *(void **)block;
-            skipping[i].saved.free(skipping[i].saved.ctx, block);
-            block = next;
-        }
-    }
-}
-
-static void *
-skipping_malloc(void *ctx, size_t size)
-{
-    struct skipping_domain *d = ctx;
-    return d->saved.malloc(d->saved.ctx, size);
-}
-
-static void *
-skipping_calloc(void *ctx, size_t nelem, size_t elsize)
-{
-    struct skipping_domain *d = ctx;
-    return d->saved.calloc(d->saved.ctx, nelem, elsize);
-}
-
-static void *
-skipping_realloc(void *ctx, void *ptr, size_t size)
-{
-    struct skipping_domain *d = ctx;
-    return d->saved.realloc(d->saved.ctx, ptr, size);
-}
-
-static void
-skipping_free(void *ctx, void *ptr)
-{
-    struct skipping_domain *d = ctx;
-    if (ptr != NULL && teardown_phase != FREES_RUN_AGAIN) {
-        if (teardown_phase == FREES_RUN && Py_IsFinalizing()) {
-            teardown_phase = FREES_SKIPPED;
-        }
-        if (teardown_phase == FREES_SKIPPED) {
-            *(void **)ptr = d->skipped;
-            d->skipped = ptr;
-            return;
-        }
-    }
-    d->saved.free(d->saved.ctx, ptr);
-}
-
-/* The chunk dlmalloc takes for a request of n bytes (malloc.c's request2size on wasm32: a 4-byte
- * header, 16-byte alignment, a 16-byte least chunk), saturating. */
-static size_t
-chunk_of(size_t n)
-{
-    if (n > SIZE_MAX - 19) {
-        return SIZE_MAX;
-    }
-    size_t chunk = (n + 4 + 15) & ~(size_t)15;
-    return chunk < 16 ? 16 : chunk;
-}
-
-/* Armed, before an allocation: its chunk counted, or every list drained first when it would take
- * the count past the budget. */
-static void
-count_request(size_t chunk)
-{
-    if (chunk > TEARDOWN_BUDGET - teardown_taken) {
-        drain_skipped();
-    }
-    else {
-        teardown_taken += chunk;
-    }
-}
-
-/* After an allocation: 1 when it got NULL while frees were still skipped, with every list drained
- * so that one retry finds the heap native teardown would have. */
-static int
-drained_after_null(const void *p)
-{
-    if (p != NULL || teardown_phase != FREES_SKIPPED) {
-        return 0;
-    }
-    drain_skipped();
-    return 1;
-}
-
-void *__real_malloc(size_t);
-void *__real_calloc(size_t, size_t);
-void *__real_realloc(void *, size_t);
-void *__real_aligned_alloc(size_t, size_t);
-int __real_posix_memalign(void **, size_t, size_t);
-void *__real___libc_malloc(size_t);
-void *__real___libc_calloc(size_t, size_t);
-
-void *
-__wrap_malloc(size_t size)
-{
-    if (teardown_phase != FREES_SKIPPED) {
-        return __real_malloc(size);
-    }
-    count_request(chunk_of(size));
-    void *p = __real_malloc(size);
-    return drained_after_null(p) ? __real_malloc(size) : p;
-}
-
-void *
-__wrap___libc_malloc(size_t size)
-{
-    if (teardown_phase != FREES_SKIPPED) {
-        return __real___libc_malloc(size);
-    }
-    count_request(chunk_of(size));
-    void *p = __real___libc_malloc(size);
-    return drained_after_null(p) ? __real___libc_malloc(size) : p;
-}
-
-static size_t
-product(size_t nelem, size_t elsize)
-{
-    return elsize != 0 && nelem > SIZE_MAX / elsize ? SIZE_MAX : nelem * elsize;
-}
-
-void *
-__wrap_calloc(size_t nelem, size_t elsize)
-{
-    if (teardown_phase != FREES_SKIPPED) {
-        return __real_calloc(nelem, elsize);
-    }
-    count_request(chunk_of(product(nelem, elsize)));
-    void *p = __real_calloc(nelem, elsize);
-    return drained_after_null(p) ? __real_calloc(nelem, elsize) : p;
-}
-
-void *
-__wrap___libc_calloc(size_t nelem, size_t elsize)
-{
-    if (teardown_phase != FREES_SKIPPED) {
-        return __real___libc_calloc(nelem, elsize);
-    }
-    count_request(chunk_of(product(nelem, elsize)));
-    void *p = __real___libc_calloc(nelem, elsize);
-    return drained_after_null(p) ? __real___libc_calloc(nelem, elsize) : p;
-}
-
-/* A failed realloc leaves its block valid, so the retry is sound; realloc(p, 0) may free p and
- * return NULL, so it is never retried. */
-void *
-__wrap_realloc(void *ptr, size_t size)
-{
-    if (teardown_phase != FREES_SKIPPED) {
-        return __real_realloc(ptr, size);
-    }
-    count_request(chunk_of(size));
-    void *p = __real_realloc(ptr, size);
-    return (size != 0 || ptr == NULL) && drained_after_null(p) ? __real_realloc(ptr, size) : p;
-}
-
-static size_t
-aligned_chunk(size_t alignment, size_t size)
-{
-    size_t chunk = chunk_of(size);
-    return chunk > SIZE_MAX - alignment ? SIZE_MAX : chunk + alignment;
-}
-
-void *
-__wrap_aligned_alloc(size_t alignment, size_t size)
-{
-    if (teardown_phase != FREES_SKIPPED) {
-        return __real_aligned_alloc(alignment, size);
-    }
-    count_request(aligned_chunk(alignment, size));
-    void *p = __real_aligned_alloc(alignment, size);
-    return drained_after_null(p) ? __real_aligned_alloc(alignment, size) : p;
-}
-
-int
-__wrap_posix_memalign(void **out, size_t alignment, size_t size)
-{
-    if (teardown_phase != FREES_SKIPPED) {
-        return __real_posix_memalign(out, alignment, size);
-    }
-    count_request(aligned_chunk(alignment, size));
-    int rc = __real_posix_memalign(out, alignment, size);
-    if (rc == ENOMEM && drained_after_null(NULL)) {
-        rc = __real_posix_memalign(out, alignment, size);
-    }
-    return rc;
-}
-
-/* The three hooks, one per domain, as data: the linker numbers the function table's entries in the
- * order it meets their addresses, and taking these in code would put them ahead of the table's
- * first entries, which the judge's scan of the binary reads by their place. */
-static PyMemAllocatorEx skipping_hooks[3] = {
-    {&skipping[0], skipping_malloc, skipping_calloc, skipping_realloc, skipping_free},
-    {&skipping[1], skipping_malloc, skipping_calloc, skipping_realloc, skipping_free},
-    {&skipping[2], skipping_malloc, skipping_calloc, skipping_realloc, skipping_free},
-};
-
-/* Called by run and shutdown just before Py_FinalizeEx. A program that is tracing with
- * tracemalloc keeps today's teardown: stopping in teardown, tracemalloc would put back the
- * allocators it wrapped, the hook's lists stranded under it. */
-static void
-free_nothing_at_teardown(void)
-{
-    int tracing = 0;
-    PyObject *name = PyUnicode_FromString("_tracemalloc");
-    PyObject *module = name != NULL ? PyImport_GetModule(name) : NULL;
-    Py_XDECREF(name);
-    if (module != NULL) {
-        PyObject *on = PyObject_CallMethod(module, "is_tracing", NULL);
-        tracing = on == NULL || PyObject_IsTrue(on) != 0;
-        Py_XDECREF(on);
-        Py_DECREF(module);
-    }
-    PyErr_Clear();
-    if (tracing) {
-        return;
-    }
-    static const PyMemAllocatorDomain domains[3] = {PYMEM_DOMAIN_RAW, PYMEM_DOMAIN_MEM,
-                                                    PYMEM_DOMAIN_OBJ};
-    for (int i = 0; i < 3; i++) {
-        PyMem_GetAllocator(domains[i], &skipping[i].saved);
-        skipping[i].skipped = NULL;
-        PyMem_SetAllocator(domains[i], &skipping_hooks[i]);
-    }
-}
-
-/* zipimport's dict for the stdlib zip, held from the start to the instance's end. Teardown then
- * leaves it alive: the instance is discarded at once, so freeing thousands of entries would be
- * work with no effect. Taken once per instance, so a session's turns grow nothing; a dict read
- * again after importlib.invalidate_caches() is not this one and is freed as before. An object a
- * program stores in this dict is never finalized. */
-static PyObject *stdlib_directory = NULL;
-
-static void
-keep_directory(void)
-{
-    PyObject *zipimport = PyImport_ImportModule("zipimport");
-    PyObject *cache = zipimport ? PyObject_GetAttrString(zipimport, "_zip_directory_cache") : NULL;
-    PyObject *zip = PyUnicode_FromWideChar(STDLIB_ZIP, -1);
-    PyObject *files = NULL;
-    if (cache != NULL && zip != NULL && PyDict_Check(cache)) {
-        files = PyDict_GetItemWithError(cache, zip); /* borrowed */
-    }
-    if (files != NULL) {
-        Py_XSETREF(stdlib_directory, Py_NewRef(files));
-    }
-    PyErr_Clear();
-    Py_XDECREF(zip);
-    Py_XDECREF(cache);
-    Py_XDECREF(zipimport);
-}
 
 static void run_private(const char *source);
 static void show_and_drop(void);
 static void drop_stdin(void);
 static void freeze_for_image(void);
-static int end_prepared(void);
+static int end_call(void);
 static int resume_if_restored(void);
 static PyObject *session_environ(void);
 
@@ -701,7 +453,9 @@ init_interpreter(int fixed_hash_seed)
         abort();
     }
     turn_function = PyObject_GetAttrString(module, "turn");
-    if (turn_function == NULL || PyModule_AddFunctions(module, reactor_functions) < 0) {
+    end_function = PyObject_GetAttrString(module, "_end");
+    if (turn_function == NULL || end_function == NULL || finalizers_ready() < 0
+        || PyModule_AddFunctions(module, reactor_functions) < 0) {
         PyErr_Print();
         abort();
     }
@@ -709,7 +463,6 @@ init_interpreter(int fixed_hash_seed)
     /* What site would have added to builtins, without its path work: exit, quit, help,
      * copyright, credits, license. */
     run_private("import site\nsite.setquit()\nsite.setcopyright()\nsite.sethelper()\n");
-    keep_directory();
     initialized = 1;
 }
 
@@ -736,20 +489,20 @@ wizer_initialize(void)
 {
     init_interpreter(1);
     run_private(PREIMPORT);
-    /* Then what the imports left behind is frozen out of the collector's way, so a program runs
-     * without the collector walking it; run() undoes the freeze before it finalizes, so the
-     * snapshot finalizes as CPython does, at about 28 M fuel a call. The reference is taken here,
-     * before the freeze and before any guest code, so a program cannot replace what run calls.
-     * run() reseeds random and numpy.random from WASI entropy on every call, for whichever of
-     * them a program has imported. */
-    PyObject *gc = PyImport_ImportModule("gc");
-    unfreeze_function = gc != NULL ? PyObject_GetAttrString(gc, "unfreeze") : NULL;
-    Py_XDECREF(gc);
-    if (unfreeze_function == NULL) {
+    /* The caller's tools are asked for as `host.tools` is imported, so each run imports it. */
+    run_private("import _zip_directory\n_zip_directory.keep_ready('host', 'tools')\n");
+    run_private("import _reactor\n_reactor._rehearse()\n");
+    /* Then what the imports left behind is made immortal and frozen out of the collector's way, so
+     * a program runs and ends without the collector walking it, and writes to few of its pages.
+     * run() reseeds random and numpy.random from WASI entropy on every call, for whichever of them
+     * a program has imported. */
+    if (keep_image_objects() < 0) {
         PyErr_Print();
         abort();
     }
     freeze_for_image();
+    fill_image_holes();
+    clear_unused_stack();
     imageable = 1;
 }
 
@@ -851,6 +604,7 @@ run(void)
     if (!initialized) {
         init_interpreter(0);  /* the plain reactor: a random hash secret, as CPython has */
     }
+    reserve = malloc(RESERVE_BYTES); /* for the call's end, with the heap full */
     int rc = 1;
     PyObject *argv = read_argv();
     PyObject *env = read_environ();
@@ -873,31 +627,10 @@ run(void)
     Py_XDECREF(reactor);
     Py_XDECREF(env);
     Py_XDECREF(argv);
-    Py_CLEAR(turn_function); /* run never turns */
-    if (prepared) {
-        if (end_prepared() < 0) {
-            rc = 120;
-        }
-        fflush(NULL);
-        return rc;
-    }
-    /* The snapshot's freeze undone before finalizing, as shutdown does:
-     * the atexit handlers and the teardown see the whole heap, so what a program hung on it is
-     * finalized as in CPython. On the plain reactor nothing is frozen and nothing is taken. */
-    if (unfreeze_function != NULL) {
-        PyObject *done = PyObject_CallNoArgs(unfreeze_function);
-        if (done == NULL) {
-            show_and_drop();
-        }
-        Py_XDECREF(done);
-    }
-    Py_CLEAR(unfreeze_function);
-    free_nothing_at_teardown();
-    if (Py_FinalizeEx() < 0) {
+    if (end_call() < 0) {
         rc = 120;
     }
-    fflush(stdout);
-    fflush(stderr);
+    fflush(NULL);
     return rc;
 }
 
@@ -970,15 +703,6 @@ reactor_turn(int32_t ptr, int32_t len)
     }
     if (reserve == NULL) {
         reserve = malloc(RESERVE_BYTES); /* NULL on a full heap: the next turn tries again */
-    }
-    if (unfreeze_function == NULL) {
-        /* The first turn, before any Python runs, and not in init_interpreter,
-         * which would put gc in every plain run's sys.modules. The snapshot took it already, in
-         * wizer.initialize. */
-        PyObject *gc = PyImport_ImportModule("gc");
-        unfreeze_function = gc != NULL ? PyObject_GetAttrString(gc, "unfreeze") : NULL;
-        Py_XDECREF(gc);
-        PyErr_Clear();
     }
     PyObject *source = NULL;
     if (code != NULL || len == 0) {
@@ -1075,13 +799,12 @@ reactor_turn_input(int32_t ptr, int32_t len)
     return 0;
 }
 
-/* A session's end: Python's normal shutdown, once, whether a turn ran or not, so a session from a
+/* A session's end, as a run ends, once, whether a turn ran or not, so a session from a
  * snapshot or a checkpoint that is closed before its first turn still runs the exit handlers its
  * code registered. Such a session first starts as its first turn would: a checkpoint's copy is
  * resumed, and the session's own environment, arguments, seeds and working directory are set by
  * the bootstrap's _start, so the handlers see this session's and not the snapshot maker's.
- * gc.unfreeze() first, so a snapshot's frozen heap is finalized as CPython's own. Returns 0, or
- * 120 when the handlers ran and finalization reported an error, as run does; 0 with no
+ * Returns 0, or 120 when the handlers ran and the end reported an error, as run does; 0 with no
  * interpreter yet, which has nothing to end; -1 when no handler ran: during a turn or a prepare,
  * after run or a failed prepare, a second time, and when the resume or the start failed. */
 __attribute__((export_name("shutdown")))
@@ -1117,35 +840,20 @@ reactor_shutdown(void)
             return -1;
         }
     }
-    if (prepared) {
-        int rc = end_prepared() < 0 ? 120 : 0;
-        fflush(NULL);
-        return rc;
-    }
-    if (unfreeze_function != NULL) {
-        PyObject *done = PyObject_CallNoArgs(unfreeze_function);
-        if (done == NULL) {
-            show_and_drop();
-        }
-        Py_XDECREF(done);
-    }
-    Py_CLEAR(unfreeze_function);
-    Py_CLEAR(turn_function);
-    free_nothing_at_teardown();
-    int rc = Py_FinalizeEx() < 0 ? 120 : 0;
-    fflush(stdout);
-    fflush(stderr);
+    int rc = end_call() < 0 ? 120 : 0;
+    fflush(NULL);
     return rc;
 }
 
-/* The end of a call from a starting image: _reactor._end runs the atexit handlers, drops the
- * call's own names and collects what they held, and flushes every writer the call left open,
- * without Python's teardown of every module the image holds. Returns 0, or -1 when a standard
- * stream could not be flushed or the end raised, as run's finalization error. */
+/* The end of a call: _reactor._end runs the exit handlers, finalizes what the program made, and
+ * flushes every writer it left open. Returns 0, or -1 when a standard stream could not be flushed
+ * or the end raised, as Py_FinalizeEx reports. */
 static int
-end_prepared(void)
+end_call(void)
 {
-    PyObject *done = end_function != NULL ? PyObject_CallNoArgs(end_function) : NULL;
+    free(reserve); /* room to end in, on a full heap */
+    reserve = NULL;
+    PyObject *done = PyObject_CallNoArgs(end_function);
     int rc = done == Py_True ? 0 : -1;
     if (done == NULL) {
         show_and_drop();
@@ -1190,7 +898,6 @@ reactor_prepare(int32_t ptr, int32_t len)
     }
     PyObject *reactor = PyImport_ImportModule("_reactor");
     PyObject *prepare_function = reactor ? PyObject_GetAttrString(reactor, "prepare") : NULL;
-    end_function = reactor ? PyObject_GetAttrString(reactor, "_end") : NULL;
     Py_XDECREF(reactor);
     PyObject *argv = read_argv();
     PyObject *env = read_environ();
@@ -1199,7 +906,7 @@ reactor_prepare(int32_t ptr, int32_t len)
     Py_XDECREF(env);
     int rc = 1;
     PyObject *result = NULL;
-    if (prepare_function != NULL && end_function != NULL && environ != NULL) {
+    if (prepare_function != NULL && environ != NULL) {
         result = PyObject_CallFunctionObjArgs(prepare_function, source, environ, NULL);
     }
     if (result != NULL && PyLong_Check(result)) {
@@ -1277,13 +984,9 @@ resume_if_restored(void)
     session_set_up = 0;
     prepared = 1;
     PyObject *reactor = PyImport_ImportModule("_reactor");
-    if (end_function == NULL && reactor != NULL) {
-        end_function = PyObject_GetAttrString(reactor, "_end");
-    }
     PyObject *done = reactor != NULL ? PyObject_CallMethod(reactor, "_resume", NULL) : NULL;
     Py_XDECREF(reactor);
-    if (done == NULL || end_function == NULL) {
-        Py_XDECREF(done);
+    if (done == NULL) {
         show_and_drop();
         return -1;
     }

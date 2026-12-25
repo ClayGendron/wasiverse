@@ -7,10 +7,10 @@ mod common;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
-use wasiverse::{Error, RunOptions, StopReason, Wasiverse};
+use wasiverse::{Cache, Error, RunOptions, SessionOptions, StopReason, Wasiverse};
 use wasiverse_core::wasm_limits::{DEFAULT_MAX_WASM_FUNCTION_COST, WasmLimits, check_wasm_limits};
 
-use common::{front_door, repo_root};
+use common::{front_door, private_dir, repo_root};
 
 fn leb(mut n: u64, out: &mut Vec<u8>) {
     loop {
@@ -353,7 +353,7 @@ fn a_file_over_a_compile_limit_is_refused_before_it_is_compiled() {
     assert_eq!(
         refusal(&wv, &loops_and_locals(0, 12_501), RunOptions::default()),
         "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
-         max_wasm_function_cost (1000), mostly from 22250 branches that follow one another"
+         max_wasm_function_cost (1000), mostly from 20617 branches that follow one another"
     );
     assert_eq!(
         refusal(&wv, &loops_and_locals(3_000, 3_000), RunOptions::default()),
@@ -449,6 +449,90 @@ fn a_file_compiled_once_runs_from_the_cache_under_stricter_limits() {
     assert!(refusal(&front_door(), &module, strict()).contains("max_wasm_function_cost (1)"));
 }
 
+/// A function over the default that compiles at once with the limit lifted: its branches follow a
+/// return, so the compiler skips them.
+fn many_branches() -> Vec<u8> {
+    let mut code = b"\x0f".to_vec();
+    code.extend(rep(BR_IF, 30_000));
+    module(&[], None, false, &[(1, I32)], &code)
+}
+
+/// A catalog of the caller's own names programs wasiverse has never measured, so each is held to
+/// the limits a file of the caller's own is, by a run's options or by the defaults. A program
+/// compiled before is not: a run of it compiles nothing.
+#[test]
+fn a_program_of_another_catalog_is_held_to_the_compile_limits_until_it_is_compiled() {
+    let store = tempfile::TempDir::new().unwrap();
+    let costly = many_branches();
+    let small = loops_and_locals(10, 1_000);
+    let programs: Vec<String> = [("costly", &costly), ("small", &small)]
+        .into_iter()
+        .map(|(name, wasm)| {
+            common::install(store.path(), name, wasm);
+            common::program_toml(name, "", "plain", wasm)
+        })
+        .collect();
+    let cache = store.path().join("cache");
+    private_dir(&cache);
+    let door = || {
+        let mut o = common::options(store.path());
+        o.catalog = Some(common::catalog(&programs));
+        o.cache = Cache::Folder(cache.clone());
+        Wasiverse::with_options(o).unwrap()
+    };
+    let refused = |wv: &Wasiverse, name: &str, opts: RunOptions| match wv.run(name, &[], opts) {
+        Err(Error::Invalid { message }) => message,
+        other => panic!("{name} was not refused as invalid: {other:?}"),
+    };
+    let sized = |max: Option<usize>| {
+        let mut opts = cost_limit(None);
+        opts.max_wasm_bytes = max;
+        opts
+    };
+    let wv = door();
+    assert_eq!(
+        refused(&wv, "costly", RunOptions::default()),
+        "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
+         max_wasm_function_cost (1000), mostly from 22216 branches that follow one another"
+    );
+    assert!(refused(&wv, "small", cost_limit(Some(1))).contains("max_wasm_function_cost (1)"));
+    assert_eq!(
+        refused(&wv, "small", sized(Some(100))),
+        format!(
+            "the WebAssembly file is {} bytes, over max_wasm_bytes (100)",
+            small.len()
+        )
+    );
+    for zero in [sized(Some(0)), cost_limit(Some(0))] {
+        assert!(refused(&wv, "small", zero).contains("must be positive"));
+    }
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+    let lifted = wv.run("costly", &[], sized(None)).unwrap();
+    assert_eq!(lifted.exit_code, Some(0));
+    for wv in [wv, door()] {
+        let again = wv.run("costly", &[], cost_limit(Some(1))).unwrap();
+        assert_eq!(again.exit_code, Some(0));
+    }
+}
+
+#[test]
+fn a_session_of_another_catalogs_program_is_held_to_the_default_compile_limits() {
+    let store = tempfile::TempDir::new().unwrap();
+    let costly = many_branches();
+    common::install(store.path(), "costly", &costly);
+    let program = common::program_toml("costly", "sessions = true", "reactor", &costly);
+    let wv = common::catalog_door(store.path(), &[program]);
+    match wv.open_session("costly", SessionOptions::default()) {
+        Err(Error::Invalid { message }) => {
+            assert!(
+                message.contains("over max_wasm_function_cost (1000)"),
+                "{message}"
+            );
+        }
+        other => panic!("not refused as invalid: {:?}", other.err()),
+    }
+}
+
 /// Each shape here is a small file whose compile, with no limit, takes from a second to minutes
 /// and from hundreds of MiB to more than the machine holds. Each is refused at the default
 /// before it is compiled, in under a second, and the refusal names what its estimate is mostly
@@ -491,6 +575,8 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
     block_results.extend(rep(b"\x1a", 1_000));
     let mut grow = UNKNOWN.to_vec();
     grow.extend_from_slice(b"\x40\x00\x1a");
+    let mut grown = rep(&grow, 95_000);
+    grown.extend(rep(b"\x02\x7f\x41\x00\x0b\x1a", 2_000));
     let mut table_copy = b"\x41\x00\x41\x00".to_vec();
     table_copy.extend_from_slice(UNKNOWN);
     table_copy.extend_from_slice(b"\xfc\x0e\x00\x00");
@@ -660,9 +746,54 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
             "values passed to and returned by calls",
         ),
         (
+            "8,500 nested choices of one value, each arm with its own",
+            choices(0, 8_500, true),
+            "blocks that carry",
+        ),
+        (
+            "20,000 choices of one value side by side, after 60,000 blocks",
+            choices(60_000, 20_000, false),
+            "blocks that carry",
+        ),
+        (
+            "20 blocks of 1,000 values side by side, after 60,000 blocks",
+            late_values(60_000, 20),
+            "blocks that carry",
+        ),
+        (
+            "18,000 loops of one value side by side",
+            module(&[], None, false, &[], &rep(&loop_of_one_value(), 18_000)),
+            "blocks that carry",
+        ),
+        (
+            "a br_table of 130 cases, each with 170 loops of one value",
+            loops_in_cases(130, 170),
+            "blocks that carry",
+        ),
+        (
             "100,000 empty try_table blocks side by side",
             module(&[], None, false, &[], &rep(b"\x1f\x40\x00\x0b", 100_000)),
             "try_table blocks",
+        ),
+        (
+            "200,000 empty loops side by side",
+            module(&[], None, false, &[], &rep(b"\x03\x40\x0b", 200_000)),
+            "branches",
+        ),
+        (
+            "95,000 memory.grow, then 2,000 blocks of one value",
+            module(&[], None, false, &[], &grown),
+            "branches",
+        ),
+        (
+            "60,000 reads and writes of a reference, then 2,000 blocks of one value",
+            references(0, 60_000, 2_000),
+            "branches",
+        ),
+        (
+            "200,000 globals that hold references",
+            references(199_999, 0, 0),
+            "globals that hold references",
         ),
     ];
     for (shape, wasm, from) in shapes {
@@ -759,6 +890,78 @@ fn the_refusal_names_a_function_as_the_file_numbers_it() {
         refused.starts_with("function 3 of the WebAssembly file "),
         "{refused}"
     );
+}
+
+/// A loop that gives one value, loaded inside it, which is then dropped.
+fn loop_of_one_value() -> Vec<u8> {
+    [&b"\x03\x7f"[..], UNKNOWN, b"\x0b\x1a"].concat()
+}
+
+/// A `br_table` of `cases` cases, each of `loops` loops of one value side by side. No case runs
+/// after another, so the run of branches is short and only the loops' values cost.
+fn loops_in_cases(cases: usize, loops: usize) -> Vec<u8> {
+    let mut code = b"\x02\x40".to_vec();
+    code.extend(rep(b"\x02\x40", cases));
+    code.extend_from_slice(UNKNOWN);
+    code.push(0x0e);
+    leb(cases as u64 - 1, &mut code);
+    for case in 0..cases as u64 {
+        leb(case, &mut code);
+    }
+    for case in 0..cases {
+        code.push(0x0b);
+        code.extend(rep(&loop_of_one_value(), loops));
+        code.push(0x0c);
+        leb((cases - 1 - case) as u64, &mut code);
+    }
+    code.push(0x0b);
+    module(&[], None, false, &[], &code)
+}
+
+/// `count` choices of one value, each an `if` with an `else`, side by side or one inside the
+/// first arm of another, after `before` empty blocks. A value nothing else can work out is loaded
+/// in each arm.
+fn choices(before: usize, count: usize, nested: bool) -> Vec<u8> {
+    let mut code = rep(b"\x02\x40\x0b", before);
+    let mut open = UNKNOWN.to_vec();
+    open.extend_from_slice(b"\x04\x7f");
+    let mut close = UNKNOWN.to_vec();
+    close.push(0x05);
+    close.extend_from_slice(UNKNOWN);
+    close.push(0x0b);
+    if nested {
+        code.extend(rep(&open, count));
+        code.extend_from_slice(b"\x41\x00");
+        code.extend(rep(&[&b"\x1a"[..], &close].concat(), count));
+        code.push(0x1a);
+    } else {
+        code.extend(rep(&[&open, &close, &b"\x1a"[..]].concat(), count));
+    }
+    module(&[], None, false, &[], &code)
+}
+
+/// A module with `globals` globals more than one that hold a reference the engine counts, whose
+/// `_start` reads and writes one of them `count` times, then ends `values` blocks of one value.
+fn references(globals: usize, count: usize, values: usize) -> Vec<u8> {
+    let wat = format!(
+        r#"(module (global $r (mut externref) (ref.null extern)) {} (memory (export "memory") 1)
+          (func (export "_start") {} {}))"#,
+        "(global externref (ref.null extern))".repeat(globals),
+        "(global.set $r (global.get $r))".repeat(count),
+        "(drop (block (result i32) (i32.const 0)))".repeat(values),
+    );
+    wat::parse_str(wat).unwrap()
+}
+
+/// `count` blocks side by side that each give 1,000 values, after `before` empty blocks.
+fn late_values(before: usize, count: usize) -> Vec<u8> {
+    let mut code = rep(b"\x02\x40\x0b", before);
+    let mut block = b"\x02\x01".to_vec();
+    block.extend(rep(b"\x41\x00", 1_000));
+    block.push(0x0b);
+    block.extend(rep(b"\x1a", 1_000));
+    code.extend(rep(&block, count));
+    module(&[(0, 1_000)], None, false, &[], &code)
 }
 
 /// A generated lexer's shape, as a parser generator writes one: a loop around one `br_table` over

@@ -11,13 +11,16 @@
  * Perl's fails to compile instead of trapping at run time.
  *
  * The same file makes the status of a die taken from errno the native one: WASI numbers errno
- * differently from Linux (ENOENT is 44, not 2), and the reference is native perl on Linux. And
- * it reads sysopen's flags as Linux does when they hold no access mode (PerlIO_intmode2str). */
+ * differently from Linux (ENOENT is 44, not 2), and the reference is native perl on Linux. It
+ * reads sysopen's flags as Linux does when they hold no access mode (PerlIO_intmode2str). And it
+ * gives POSIX::clock all of its count (Perl_newXS_deffile). */
 #include "EXTERN.h"
 #include "perl.h"
+#include "XSUB.h"
 
 #include <errno.h>
 #include <string.h>
+#include <time.h>
 
 #define SANDBOX " is not available in the wasi-perl sandbox"
 
@@ -319,16 +322,23 @@ static const unsigned char linux_errno[] = {
     [ENOTCAPABLE] = 13,
 };
 
+/* `eno` as Linux numbers it. A number the table does not know is passed on unchanged. */
+int perl_linux_errno(int eno);
+int perl_linux_errno(int eno)
+{
+    if (eno > 0 && (size_t)eno < sizeof linux_errno && linux_errno[eno])
+        return linux_errno[eno];
+    return eno;
+}
+
 /* The exit of an uncaught die: Perl_my_failure_exit, as in perl.c for every platform but VMS,
  * with errno turned into its Linux number for the status. errno itself, and so $! in END
- * blocks, is left as it is. A number the table does not know is passed on unchanged. */
+ * blocks, is left as it is. */
 __typeof__(Perl_my_failure_exit) __wrap_Perl_my_failure_exit;
 void __wrap_Perl_my_failure_exit(pTHX)
 {
-    int eno = errno;
+    int eno = perl_linux_errno(errno);
     U32 status;
-    if (eno > 0 && (size_t)eno < sizeof linux_errno && linux_errno[eno])
-        eno = linux_errno[eno];
     if (eno & 255)
         status = (U32)eno;
     else {
@@ -351,4 +361,25 @@ int __wrap_PerlIO_intmode2str(int rawmode, char *mode, int *writing)
     if ((rawmode & O_ACCMODE) == 0)
         rawmode |= O_RDONLY;
     return __real_PerlIO_intmode2str(rawmode, mode, writing);
+}
+
+/* POSIX::clock counts nanoseconds here, and Perl's own code keeps the count in a long. A long has
+ * 32 bits, so the count fell below 0 two seconds into a run. This one has the 64 bits of a Perl
+ * integer. It takes the place of Perl's as the POSIX extension registers its functions. */
+static XS(clock_with_all_its_bits)
+{
+    dXSARGS;
+    dXSTARG;
+    if (items != 0)
+        croak_xs_usage(cv, "");
+    XPUSHi((IV)clock());
+    XSRETURN(1);
+}
+
+__typeof__(Perl_newXS_deffile) __real_Perl_newXS_deffile, __wrap_Perl_newXS_deffile;
+CV *__wrap_Perl_newXS_deffile(pTHX_ const char *name, XSUBADDR_t subaddr)
+{
+    if (strEQ(name, "POSIX::clock"))
+        subaddr = clock_with_all_its_bits;
+    return __real_Perl_newXS_deffile(aTHX_ name, subaddr);
 }

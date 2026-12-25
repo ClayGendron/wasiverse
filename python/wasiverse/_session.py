@@ -10,21 +10,25 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import dataclasses
+import functools
 import os
 import threading
+import warnings
 import weakref
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
 from wasiverse import _door_tools, _drive, _run, _validate
-from wasiverse._process import process, translate_native_error
+from wasiverse._process import hurry, process, translate_native_error
 from wasiverse._snapshot import Snapshot
 from wasiverse._types import (
     _UNSET,
     Completed,
     Determinism,
+    FileRecord,
     Grant,
     Mount,
     OutputChunk,
@@ -64,6 +68,16 @@ class _DoorRoot:
     path: Path
 
 
+def _failures(record: FileRecord) -> list[str]:
+    """What went wrong on the caller's mounts in a shutdown, a line each: the faults, and the
+    writes refused where the program could no longer answer for them."""
+    lost = [f"{f.method} {f.path}: {f.error}" for f in record.faults]
+    for r in record.refused:
+        if r.at != "call" and r.cause != "fault":
+            lost.append(f"{r.method} {' '.join(r.paths)}: {r.errno.name}, {r.cause}")
+    return lost
+
+
 def _noop() -> None:
     return None
 
@@ -74,6 +88,18 @@ class _TurnCancel(threading.Event):
     def __init__(self, user: threading.Event | None) -> None:
         super().__init__()
         self._user = user
+        # What tells the loop of an async turn that the turn was stopped.
+        self.tell_loop: Callable[[], object] | None = None
+
+    def hurry(self) -> None:
+        """Let the step of a stopped turn wait for no place. A close may run in a signal's
+        handler or as an object is collected, on a thread that is inside the pool and holds its
+        lock. So the turn's loop does it, which takes no lock to be told. A closed loop has no
+        turn left to hurry."""
+        tell_loop = self.tell_loop
+        if tell_loop is not None:
+            with contextlib.suppress(RuntimeError):
+                tell_loop()
 
     def is_set(self) -> bool:
         return super().is_set() or (self._user is not None and self._user.is_set())
@@ -233,12 +259,17 @@ class Session:
             self._tool_loop = _door_tools._ToolLoop()
         dispatcher = _run.dispatcher(layout.mounts, cl)
         door = _run.front_door(p)
+        self._place = _run.place_of(p)
 
         passing = _CancelPass()
 
         def serve(req: dict[str, Any]) -> dict[str, Any]:
-            reply = dispatcher.handle_sync(0, req)
-            passing.after_call()
+            reply = dispatcher.serve_beside_a_turn(req)
+            try:
+                passing.after_call()
+            except BaseException:
+                dispatcher.let_go_of(req, reply)
+                raise
             return reply
 
         self._cancel_pass = passing
@@ -249,6 +280,8 @@ class Session:
         except BaseException:
             self._close_tool_loop()
             raise
+        if dispatcher.holds_files:
+            self._native.at_timed_end(dispatcher.end)
         root = self._native.private_root()
         self._private_root = None if root is None else _DoorRoot(Path(root))
         self._root_finalizer = weakref.finalize(
@@ -259,6 +292,8 @@ class Session:
             self._tool_loop,
             dispatcher,
         )
+        # The process's own exit closes the sessions, once it has stopped the turns.
+        self._root_finalizer.atexit = False  # type: ignore[misc]
         process().register_session(self)
 
     def _close_tool_loop(self) -> None:
@@ -325,7 +360,7 @@ class Session:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.close()
+        self._close()
 
     def snapshot(self) -> Snapshot:
         """Keep this live session's memory as a `Snapshot`, between turns."""
@@ -333,7 +368,7 @@ class Session:
 
         native = self._live()
         try:
-            return Snapshot._of(native.snapshot())
+            return Snapshot._of(native.snapshot(), self._place)
         except BaseException as exc:
             raise translate_native_error(exc) from None
         finally:
@@ -470,10 +505,30 @@ class Session:
         try:
             out = drive()
         except BaseException as exc:
-            self._door_abort(turn, exc)
+            try:
+                self._door_abort(turn, exc)
+            finally:
+                # A signal's handler can raise at the entry of a function of Python's, so the
+                # turn is left here too, through none. A session left already stays as it is.
+                try:
+                    turn[0].leave()
+                except Exception:
+                    pass
             raise
         self._turn_ended(turn)
         return _run.completed(out)
+
+    async def _leave_async(self, native: Any, executor: concurrent.futures.Executor | None) -> None:
+        """Leave the turn as `_door_abort` does, with each close of a provider that serves by handle
+        made on this loop, so one that is `async def` is awaited."""
+        if not self._dispatcher.serves_handles:
+            return
+        try:
+            pool = executor if executor is not None else process().get_executor()
+            await self._dispatcher.leave_async(native.leave, pool)
+        except RuntimeError:
+            # Python is exiting and starts no more threads either: `_door_abort` does it all.
+            pass
 
     def _door_abort(
         self,
@@ -486,12 +541,15 @@ class Session:
         that raised answers it no more, so this thread gives it up. A turn that ended in the
         step the cancel or the interrupt waited for gave no result to the caller, so the session
         ends with no shutdown, which would write after the caller left."""
-        self._turn_ended(turn)
+        native = turn[0]
         try:
-            turn[0].leave()
-            self._let_go_of(turn[0])
-        except Exception:
-            self._close_tool_loop()
+            self._turn_ended(turn)
+        finally:
+            try:
+                native.leave()
+                self._let_go_of(native)
+            except Exception:
+                self._close_tool_loop()
         # No local holds the error raised here, so its traceback makes no cycle that would keep
         # the session, and its private root, after the caller lets the error go.
         if translate_native_error(exc) is not exc:
@@ -516,22 +574,23 @@ class Session:
         """
         if cancel is not None and not isinstance(cancel, threading.Event):
             raise TypeError(f"cancel must be threading.Event or None, not {type(cancel).__name__}")
-        turn = self._door_turn(
-            code,
-            max_fuel,
-            timeout_s,
-            max_output_bytes,
-            stdin,
-            on_output,
-            output_keep,
-            cancel,
-            False,
-        )
-        # Only the caller's own `cancel` cancels the run. A close sets the turn's event to end a
-        # wait in Python on a gate or a tool, and stops the program itself, as a close.
-        return self._door_finish(
-            turn, lambda: _drive.drive_sync(*turn[:2], cancel=cancel, leaves=True)
-        )
+        with process().call_under_way():
+            turn = self._door_turn(
+                code,
+                max_fuel,
+                timeout_s,
+                max_output_bytes,
+                stdin,
+                on_output,
+                output_keep,
+                cancel,
+                False,
+            )
+            # Only the caller's own `cancel` cancels the run. A close sets the turn's event to end
+            # a wait in Python on a gate or a tool, and stops the program itself, as a close.
+            return self._door_finish(
+                turn, lambda: _drive.drive_sync(*turn[:2], cancel=cancel, leaves=True)
+            )
 
     async def run_async(
         self,
@@ -558,7 +617,7 @@ class Session:
             cancel=None,
             asynchronous=True,
         )
-        with process().async_call():
+        with process().async_call_under_way():
             if executor is not None:
                 await loop.run_in_executor(executor, _noop)
             turn = self._door_turn(
@@ -573,9 +632,23 @@ class Session:
                 True,
             )
             try:
+                pool = executor if executor is not None else process().get_executor()
+                hurry_step = functools.partial(hurry, pool, turn[0].step)
+                turn[2].tell_loop = functools.partial(loop.call_soon_threadsafe, hurry_step)
+                if turn[0].ended() is not None:
+                    # A close that came before this line told no loop. The step is submitted
+                    # before the loop runs this.
+                    loop.call_soon(hurry_step)
                 out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
             except BaseException as exc:
-                self._door_abort(turn, exc)
+                try:
+                    await self._leave_async(turn[0], executor)
+                    self._door_abort(turn, exc)
+                finally:
+                    try:
+                        turn[0].leave()
+                    except Exception:
+                        pass
                 raise
             return self._door_finish(turn, lambda: out)
 
@@ -583,7 +656,13 @@ class Session:
         """Close the session, running the program's own shutdown. A turn under way is cancelled
         and the session ends `closed`: wasiverse waits for a step in flight, and a turn that
         waits on the caller's gate or tool ends at once, its wait in Python with it. The
-        shutdown calls no tool, gate, or host function of the caller's."""
+        shutdown calls no tool, gate, or host function of the caller's. A `RuntimeWarning` names
+        each write of the shutdown's that a mount failed to take, since a close returns nothing."""
+        self._close()
+
+    def _close(self, within_s: float | None = None) -> None:
+        """Close the session. Another thread's step or shutdown is waited for, no longer than
+        `within_s` when that is given."""
         native = self._native
         if native is None:
             return
@@ -597,14 +676,31 @@ class Session:
             self._native = None
             self._private_root = None
             return
-        active = self._active_turn_cancel
-        if active is not None:
-            active.set()
-        native.close()
-        active = self._active_turn_cancel
-        if active is not None:
-            active.set()
-        self._let_go_of(native)
+        with process().call_under_way(closes=True):
+            active = self._active_turn_cancel
+            if active is not None:
+                active.set()
+            try:
+                record = native.close(within_s)
+            finally:
+                active = self._active_turn_cancel
+                if active is not None:
+                    active.set()
+                    # A turn whose step still waits for a place has ended, and its caller hears
+                    # so now.
+                    active.hurry()
+                # A wait that was cut short leaves the session to the thread still in it, whose
+                # shutdown may yet ask for the files the mounts' adapters hold.
+                if within_s is None or native.wait_ended(0.0) is not None:
+                    self._let_go_of(native)
+        lost = [] if record is None else _failures(_run.file_record(record))
+        if lost:
+            more = f", and {len(lost) - 5} more" if len(lost) > 5 else ""
+            warnings.warn(
+                f"a mount failed as the session closed: {'; '.join(lost[:5])}{more}",
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
 
 def open_session(

@@ -14,9 +14,9 @@ mod checked;
 pub mod download;
 pub mod store;
 
-#[doc(hidden)]
-pub use store::whole_reads;
 pub use store::{ArtifactStore, DownloadedFile, PrecompiledCache};
+#[doc(hidden)]
+pub use store::{read_again, read_as_checked, whole_reads};
 pub use wasiverse_catalog::*;
 
 /// Why the store could not find, fetch or check a program's files.

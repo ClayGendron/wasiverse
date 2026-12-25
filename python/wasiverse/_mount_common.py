@@ -4,7 +4,6 @@ replies."""
 from __future__ import annotations
 
 import errno as _host_errno
-import hashlib
 from typing import Any
 
 from wasiverse._types import Errno, Stat
@@ -74,11 +73,15 @@ def _normalize_mount_path(path: str) -> str:
 _INO_MASK = (1 << 53) - 1
 
 
-def _path_ino(path: str) -> int:
-    """A path's inode number: the low 53 bits of the SHA-256 of its path, little-endian, or 1
+def _ino_bytes(path: str) -> bytes:
+    """What an inode number hashes of `path`, or of a part of one."""
+    return path.encode("utf-8", "surrogatepass")
+
+
+def _digest_ino(digest: bytes) -> int:
+    """A path's inode number, from the SHA-256 of the path: its low 53 bits, little-endian, or 1
     where those are 0. Node computes the same number."""
-    h = hashlib.sha256(path.encode("utf-8", "surrogatepass")).digest()
-    return (int.from_bytes(h[:7], "little") & _INO_MASK) or 1
+    return (int.from_bytes(digest[:7], "little") & _INO_MASK) or 1
 
 
 def _validate_stat(val: Any, *, path: str | None = None) -> dict[str, Any] | None:

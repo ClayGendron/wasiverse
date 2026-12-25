@@ -89,6 +89,29 @@ fn a_step_before_the_last_event_is_answered_is_refused() {
 }
 
 #[test]
+fn a_caller_that_answers_a_host_call_out_of_time_stops_the_run_timeout() {
+    // A caller that waits for its own code stops a little before the run's time does. The program
+    // here writes and exits 0 when it is told there is no host, so it must not be told so.
+    let wv = front_door();
+    let mut opts = RunOptions::default();
+    opts.on_host_call = Some(pong());
+    opts.timeout = Some(std::time::Duration::from_secs(3600));
+    let mut run = wv
+        .start_wasm(&fixture("host_door.wat"), &["door"], opts)
+        .unwrap();
+    assert!(matches!(
+        run.step().unwrap(),
+        Next::Event(Event::HostCall { .. })
+    ));
+    run.answer(Answer::Timeout).unwrap();
+    let Next::Done(done) = run.step().unwrap() else {
+        panic!("the run went on");
+    };
+    assert_eq!(done.stopped, Some(StopReason::Timeout));
+    assert_eq!((done.exit_code, done.stdout), (None, Vec::new()));
+}
+
+#[test]
 fn a_blocking_run_answers_from_its_callbacks_and_a_missing_host_faults() {
     let wv = front_door();
     let wasm = fixture("host_door.wat");
@@ -678,6 +701,100 @@ fn write_and(end: &str) -> Vec<u8> {
     {end}))"#
     ))
     .unwrap()
+}
+
+/// Step `run` to the next file call it asks its caller for, or to its end.
+fn next_call(run: &mut Run) -> Option<FsRequest> {
+    match run.step() {
+        Ok(Next::Event(Event::File { request, .. })) => Some(request),
+        Ok(Next::Event(other)) => panic!("unexpected event {other:?}"),
+        Ok(Next::Done(_)) | Err(_) => None,
+    }
+}
+
+/// Step `run` until it asks for the open of `out.txt`, which waits for its answer then. Any call
+/// before it is answered as an empty folder answers it.
+fn to_the_open(run: &mut Run) {
+    loop {
+        match next_call(run).expect("the program opens a file") {
+            FsRequest::Open { path, .. } if path == "out.txt" => return,
+            _ => run
+                .answer(Answer::File(Err(FsError::errno(Errno::NoEnt))))
+                .unwrap(),
+        }
+    }
+}
+
+fn opened(handle: u64) -> Answer {
+    let stat = wasiverse::FileStat::regular(1, 0, 0);
+    Answer::File(Ok(FsReply::Opened(wasiverse::OpenedHandle::new(
+        handle, stat,
+    ))))
+}
+
+/// Each close `run` asks for from here to its end, all other calls refused.
+fn closes_from_here(run: &mut Run) -> Vec<(u64, bool)> {
+    let mut closes = Vec::new();
+    while let Some(request) = next_call(run) {
+        let answer = match request {
+            FsRequest::Close { handle, commit, .. } => {
+                closes.push((handle, commit));
+                Ok(FsReply::Unit)
+            }
+            _ => Err(FsError::errno(Errno::Io)),
+        };
+        run.answer(Answer::File(answer)).unwrap();
+    }
+    closes
+}
+
+/// The mount has opened the file by the time the run is stopped, so the file is the run's to
+/// close, though the program never got it.
+#[test]
+fn a_file_opened_as_its_run_is_stopped_is_closed_with_no_commit() {
+    let wv = front_door();
+    let spins = write_and("(loop $spin (br $spin))");
+    for cancels in [true, false] {
+        let mut opts = refusing_mount(Errno::NoSpc);
+        if !cancels {
+            opts.timeout = Some(std::time::Duration::from_millis(200));
+        }
+        let mut run = wv.start_wasm(&spins, &["w"], opts).unwrap();
+        to_the_open(&mut run);
+        if cancels {
+            run.cancel_handle().cancel();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        run.answer(opened(7)).unwrap();
+        assert_eq!(closes_from_here(&mut run), [(7, false)], "{cancels}");
+    }
+}
+
+/// A caller that gives a run up may give up the close that follows too, before it made it. That
+/// close is asked for again, however many times it is given up, and once it is answered no more.
+#[test]
+fn a_close_given_up_unanswered_is_asked_for_until_it_is_answered() {
+    let wv = front_door();
+    let opts = refusing_mount(Errno::NoSpc);
+    let mut run = wv
+        .start_wasm(&write_and("(loop $spin (br $spin))"), &["w"], opts)
+        .unwrap();
+    to_the_open(&mut run);
+    run.answer(opened(7)).unwrap();
+    assert!(matches!(next_call(&mut run), Some(FsRequest::Write { .. })));
+    for _ in 0..3 {
+        wasiverse::internal::give_up(&mut run);
+        let Some(FsRequest::Close { handle, commit, .. }) = next_call(&mut run) else {
+            panic!("the close is asked for");
+        };
+        assert_eq!((handle, commit), (7, false));
+    }
+    // An answer of the mount's own is an answer, though it is the one a close given up gets.
+    let answer = Err(FsError::errno(Errno::Canceled));
+    run.answer(Answer::File(answer)).unwrap();
+    wasiverse::internal::give_up(&mut run);
+    assert_eq!(closes_from_here(&mut run), []);
 }
 
 fn refusing_mount(errno: Errno) -> RunOptions {

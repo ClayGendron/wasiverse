@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import signal
 import sqlite3
 import threading
 from typing import Any
@@ -106,6 +107,199 @@ def test_ctrl_c_stops_a_program_that_never_calls_back(row: str) -> None:
     out = run_child(CTRL_C_CHILD, row, timeout=120)
     assert out.returncode == 0, (row, out.returncode, out.stderr[-1500:])
     assert out.stdout.strip().splitlines()[-2:] == ["interrupted", "next 1"], (row, out.stdout)
+
+
+# A child that makes many short calls on its main thread, and says how many watchers for Ctrl-C
+# they started. Then a Ctrl-C stops a call, over and over, and the call after it runs to its end.
+# A forked child of it, which can make no call, ends with no socket left open.
+ONE_WATCHER = r"""
+import os, signal, sys, threading, warnings
+import wasiverse
+warnings.simplefilter("ignore", DeprecationWarning)  # a fork beside another thread
+warnings.simplefilter("error", ResourceWarning)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+started, start = [], threading.Thread.start
+def counted(self):
+    started.append(self.name)
+    start(self)
+threading.Thread.start = counted
+def short():
+    return wasiverse.run("jq", ["-n", "1"]).stdout == b"1\n"
+def held(request):
+    signal.raise_signal(signal.SIGINT)
+    return b""
+def stopped():
+    try:
+        wasiverse.run("python", ["-c", "import _host; _host.call(b'')"], on_host_call=held)
+    except KeyboardInterrupt:
+        return True
+def rows():
+    fds = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else 0
+    del started[:]
+    ok = all([short() for _ in range(20)])
+    calls = started.count("wasiverse-interrupt")
+    ok = ok and all([stopped() and short() for _ in range(20)])
+    left = len(os.listdir("/proc/self/fd")) - fds if fds else 0
+    print(ok, calls <= 1, left <= 2, flush=True)
+short()
+rows()
+if hasattr(os, "fork") and (pid := os.fork()) != 0:
+    os.waitpid(pid, 0)
+"""
+
+
+def test_calls_on_the_main_thread_share_one_watcher_for_ctrl_c() -> None:
+    """A call on the main thread starts no thread of its own to watch for Ctrl-C, which would
+    take longer than a short run. One that is stopped by Ctrl-C leaves nothing that could stop
+    the call after it."""
+    out = run_child(ONE_WATCHER, timeout=120)
+    assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
+    assert out.stdout == "True True True\n"
+
+
+# A child in which a Ctrl-C comes as soon as a call hears of signals, and how many watchers the
+# call after it starts. The one that heard of the Ctrl-C may tell of it late, so it serves no more.
+AS_IT_BEGINS = r"""
+import signal, threading
+import wasiverse
+signal.signal(signal.SIGINT, signal.default_int_handler)
+started, start, hear = [], threading.Thread.start, signal.set_wakeup_fd
+def counted(self):
+    started.append(self.name)
+    start(self)
+threading.Thread.start = counted
+def short():
+    return wasiverse.run("jq", ["-n", "1"])
+def heard(fd, **options):
+    before = hear(fd, **options)
+    if options:
+        signal.raise_signal(signal.SIGINT)
+    return before
+def stopped():
+    signal.set_wakeup_fd = heard
+    try:
+        short()
+    except KeyboardInterrupt:
+        return True
+    finally:
+        signal.set_wakeup_fd = hear
+short()
+for _ in range(20):
+    ok = stopped()
+    del started[:]
+    print(ok, short().stopped, started.count("wasiverse-interrupt"), flush=True)
+"""
+
+
+def test_a_ctrl_c_as_a_call_begins_stops_that_call_alone() -> None:
+    out = run_child(AS_IT_BEGINS, timeout=120)
+    assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
+    assert out.stdout.splitlines() == ["True None 1"] * 20
+
+
+# A child in which the system once refuses the watcher its thread. Two calls later comes a Ctrl-C.
+NO_THREAD_ONCE = r"""
+import signal, threading, time
+import wasiverse
+signal.signal(signal.SIGINT, signal.default_int_handler)
+start = threading.Thread.start
+def refused(self):
+    if self.name == "wasiverse-interrupt":
+        raise RuntimeError("can't start new thread")
+    start(self)
+threading.Thread.start = refused
+try:
+    wasiverse.run("jq", ["-n", "1"])
+except RuntimeError as e:
+    print(e)
+threading.Thread.start = start
+print(wasiverse.run("jq", ["-n", "1"]).stopped)
+main = threading.main_thread().ident
+sent = []
+def ctrl_c(chunk):
+    sent.append(time.monotonic() + 0.5)
+    threading.Timer(0.5, signal.pthread_kill, (main, signal.SIGINT)).start()
+try:
+    code = "print(flush=True)\nwhile True: pass"
+    wasiverse.run("python", ["-c", code], on_output=ctrl_c, timeout_s=40)
+except KeyboardInterrupt:
+    print("KeyboardInterrupt", time.monotonic() - sent[0] < 20)
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "pthread_kill"), reason="a signal is sent to a thread")
+def test_a_watcher_that_got_no_thread_serves_no_later_call() -> None:
+    """A Ctrl-C that nobody hears of stops nothing, and the program runs on to its time limit."""
+    out = run_child(NO_THREAD_ONCE, timeout=120)
+    assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
+    assert out.stdout.splitlines() == ["can't start new thread", "None", "KeyboardInterrupt True"]
+
+
+# A child whose handler raises at each place of a call where Python may run one, which is where a
+# function begins and where one written in C has returned. The call after each says what it left.
+A_HANDLER_THAT_RAISES = r"""
+import collections, os, signal, sys, threading, time
+import wasiverse
+from wasiverse.tools import tool
+class Stop(BaseException):
+    pass
+@tool
+def one() -> int:
+    "Say one."
+    return 1
+def call():
+    code = "from host import tools; print(tools.one())"
+    return wasiverse.run("python", ["-c", code], tools=[one])
+ours = os.path.dirname(wasiverse.__file__)
+places, stop_at, where = 0, None, []
+def at(frame, event, arg):
+    global places
+    if event in ("call", "c_return") and frame.f_code.co_filename.startswith(ours):
+        places += 1
+        if places == stop_at:
+            where[:] = [frame.f_code.co_name, frame.f_lineno, event, str(arg)]
+            raise Stop
+def traced():
+    global places
+    places = 0
+    sys.setprofile(at)
+    try:
+        call()
+    except Stop:
+        return True
+    finally:
+        sys.setprofile(None)
+    return False
+def threads():
+    return collections.Counter(thread.name for thread in threading.enumerate())
+def settled():
+    deadline = time.monotonic() + 5
+    while threads() != alone and time.monotonic() < deadline:
+        time.sleep(0.001)
+    return threads() == alone
+call()
+time.sleep(0.5)
+alone = threads()
+fds = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else 0
+traced()
+every = places
+left = []
+for stop_at in range(1, every + 1):
+    ok = traced() and signal.set_wakeup_fd(-1) == -1
+    if not ok or call().stdout.strip() != b"1" or not settled():
+        left.extend(where)
+        break
+grown = len(os.listdir("/proc/self/fd")) - fds if fds else 0
+print(every > 50, left, grown, dict(threads() - alone))
+"""
+
+
+def test_a_handler_that_raises_anywhere_in_a_call_leaves_it_and_no_thread() -> None:
+    """What it raises reaches the caller. A thread that a call was kept from closing would stay
+    for the life of the process."""
+    out = run_child(A_HANDLER_THAT_RAISES, timeout=300)
+    assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
+    assert out.stdout == "True [] 0 {}\n"
 
 
 # A child whose threads have 256 KiB of stack: the program frees a 20,000-deep list, or recurses

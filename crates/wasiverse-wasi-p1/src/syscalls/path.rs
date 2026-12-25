@@ -6,7 +6,7 @@ use super::mem::{
     read_raw_path, write_filestat, write_guest_bytes, write_u32,
 };
 use super::{
-    DirContext, READDIR_PAGE_SIZE, WASI_MODULE, dir_context, dispatch_fs, dispatch_raw,
+    DirContext, READDIR_PAGE_SIZE, WASI_MODULE, dir_context, discard_handle, dispatch_fs,
     record_mount_rofs,
 };
 use crate::fs::{
@@ -398,6 +398,10 @@ async fn stat_of<T: WasiHostAccess>(
 /// Most links a walk follows before it gives up, as many as a Linux host follows.
 const MAX_LINKS_WALKED: usize = 40;
 
+/// Most looks a walk takes at names and links before it gives up. A path with no link has room
+/// to climb out of fewer names than this, so only links that lead through climbs reach it.
+const MAX_WALK_LOOKUPS: usize = 1024;
+
 /// The path walked a part at a time, where a `..` climbs out of a name. A `..` names the parent
 /// of a folder only, so after a file it is ENOTDIR and after a missing name ENOENT. It climbs
 /// out of a link from where the link leads, as on a Linux host, so each name it climbs out of
@@ -405,7 +409,8 @@ const MAX_LINKS_WALKED: usize = 40;
 /// the path's own never climbs above the descriptor's folder, and one in a link's target never
 /// above the mount's root, so a link that leads out is refused. No name it passes through
 /// crosses into a mount inside this one, and no path it passes through is longer than a path
-/// may be. A path with no such climb is returned as it is.
+/// may be. It gives up with ELOOP past [`MAX_LINKS_WALKED`] links or [`MAX_WALK_LOOKUPS`] looks. A
+/// path with no such climb is returned as it is.
 async fn walk_climbs<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     ctx: &DirContext,
@@ -426,7 +431,7 @@ async fn walk_climbs<T: WasiHostAccess>(
         .into_iter()
         .map(|part| (part, false))
         .collect();
-    let mut links = 0usize;
+    let (mut links, mut lookups) = (0usize, 0usize);
     while let Some((part, from_link)) = queue.pop_front() {
         if part != ".." {
             if !walked.push(&part) {
@@ -442,11 +447,16 @@ async fn walk_climbs<T: WasiHostAccess>(
         }
         let rel = walked.rel().to_string();
         let guest_abs = walked.abs.clone();
+        lookups += 1;
+        if lookups > MAX_WALK_LOOKUPS {
+            return Ok(Err(Errno::Loop));
+        }
         match stat_type(caller, ctx, &rel, &guest_abs, false).await? {
             Ok(FileType::Directory) => walked.pop(),
             Ok(FileType::SymbolicLink) => {
                 links += 1;
-                if links > MAX_LINKS_WALKED {
+                lookups += 1;
+                if links > MAX_LINKS_WALKED || lookups > MAX_WALK_LOOKUPS {
                     return Ok(Err(Errno::Loop));
                 }
                 let target = match link_target(caller, ctx, rel, guest_abs).await? {
@@ -595,24 +605,6 @@ async fn new_name_naming_a_folder<T: WasiHostAccess>(
         Ok(()) => Errno::Exist,
         Err(e) => e,
     })
-}
-
-async fn close_abandoned_handle<T: WasiHostAccess>(
-    caller: &mut Caller<'_, T>,
-    mount_idx: usize,
-    mount_id: u32,
-    handle: FsHandle,
-) {
-    let _ = dispatch_raw(
-        caller,
-        mount_idx,
-        FsRequest::Close {
-            mount_id,
-            handle,
-            commit: false,
-        },
-    )
-    .await;
 }
 
 // ---------------------------------------------------------------------------
@@ -805,7 +797,7 @@ async fn finalize_opened_fd<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let is_dir = opened.stat.file_type == FileType::Directory;
     if folder_only && !is_dir {
-        close_abandoned_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
+        discard_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
         return Ok(Errno::NotDir.as_i32());
     }
     let write_data_bits = rights::FD_WRITE | rights::FD_ALLOCATE | rights::FD_FILESTAT_SET_SIZE;
@@ -824,12 +816,12 @@ async fn finalize_opened_fd<T: WasiHostAccess>(
     let new_fd = match caller.data().wasi().alloc_fd() {
         Ok(f) => f,
         Err(e) => {
-            close_abandoned_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
+            discard_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
             return Ok(e.as_i32());
         }
     };
     if let Err(e) = write_u32(caller, mem, opened_fd_ptr, new_fd, "opened_fd")? {
-        close_abandoned_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
+        discard_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
         return Ok(e.as_i32());
     }
     caller.data_mut().wasi_mut().fds.insert(
@@ -1311,7 +1303,7 @@ async fn check_rename_tree_lengths<T: WasiHostAccess>(
             &mut stack,
         )
         .await;
-        close_abandoned_handle(caller, mount_idx, mount_id, opened.handle).await;
+        discard_handle(caller, mount_idx, mount_id, opened.handle).await;
         match scan_res? {
             Ok(()) => {}
             Err(e) => return Ok(Err(e)),

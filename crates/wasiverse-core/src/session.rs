@@ -36,14 +36,15 @@ use crate::ending::{AfterClose, Ending};
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::expiry::Expiry;
+use crate::first_writes::{KnownStart, StartOf};
 use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
 use crate::process::process;
 use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{
     CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET, SharedStepSlot, StepPhase,
-    StoreState, arm_guest_fuel, arm_store_epoch, classify_error, end_open_files,
-    is_pool_exhausted_error, leave_open_files, run_output, start_memory,
+    StoreState, after_a_turn, after_the_last_turn, arm_guest_fuel, arm_store_epoch, before_a_turn,
+    classify_error, end_open_files, has_no_room, leave_open_files, run_output, start_memory,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -51,7 +52,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
-use wasiverse_wasi_p1::{FileRecord, WasiConfig, WasiState};
+use wasiverse_wasi_p1::{FileRecord, WasiConfig, WasiState, append_failures};
 use wasmtime::{Engine, Instance, InstancePre, Store};
 
 /// The statuses of a turn that ends its session as `quit`: 256 plus the exit status, `0..=255`.
@@ -192,20 +193,28 @@ pub struct SessionMachine {
     /// The directory the session names, until its first turn finishes: that turn's setup enters
     /// it, and a failure there ends the session with the guest's line.
     entering_cwd: Option<String>,
-    /// The turn under way has the session's lifetime as its deadline, not a time of its own.
-    turn_ends_at_lifetime: bool,
+    /// What went wrong on the mounts as the session opened, for the first turn's record.
+    opening: Option<FileRecord>,
+    /// The turn under way was given up because the caller's code failed, so the session ends
+    /// `error`.
+    failed: bool,
+    /// What the session's owner does once the timer has ended it.
+    at_timed_end: Option<AtEnd>,
 }
+
+/// Work a session's owner has done once the timer has ended the session.
+type AtEnd = Box<dyn FnOnce() + Send>;
 
 impl SessionMachine {
     /// Instantiate a reactor module and open a persistent session.
     #[allow(clippy::too_many_arguments)]
-    pub fn open<F>(
+    pub(crate) fn open<F>(
         engine: Arc<Engine>,
         pre: InstancePre<StoreState>,
         ticker: EpochTicker,
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
-        is_start_free: bool,
+        known: KnownStart,
         mut config: SessionConfig,
         mut host_handler: F,
     ) -> Result<Self, CoreError>
@@ -259,9 +268,10 @@ impl SessionMachine {
         let init_fuel_slice = config.fuel_slice;
         let slot_for_poll = Arc::clone(&slot);
 
-        let live = poll_sync_future(
+        let mut live = poll_sync_future(
             &slot_for_poll,
             Box::pin(async move {
+                let is_start_free = known.is_start_free;
                 if is_start_free {
                     store.set_fuel(SETUP_FUEL_BUDGET).map_err(|e| {
                         CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}"))
@@ -270,13 +280,20 @@ impl SessionMachine {
                     let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 }
                 let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
-                    if is_pool_exhausted_error(&e) {
-                        CoreError::PoolExhausted
+                    if let Some(refused) = has_no_room(&e) {
+                        refused
                     } else {
                         CoreError::Wasmtime(format!("session instantiate failed: {e:#}"))
                     }
                 })?;
-                start_memory(&mut store, &instance, snapshot_image, memory_limit)?;
+                start_memory(
+                    &mut store,
+                    &instance,
+                    snapshot_image,
+                    StartOf::Session,
+                    memory_limit,
+                    known,
+                )?;
                 if is_start_free {
                     let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 }
@@ -299,6 +316,7 @@ impl SessionMachine {
             .sessions_open
             .fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
+        let opening = live.store.data_mut().wasi.take_file_record();
         Ok(Self {
             phase: SessionPhase::Open,
             ended_reason: None,
@@ -319,7 +337,9 @@ impl SessionMachine {
             last_activity: now,
             counted_open: true,
             entering_cwd,
-            turn_ends_at_lifetime: false,
+            opening: Some(opening),
+            failed: false,
+            at_timed_end: None,
             close_requested: false,
             abandoned,
             stopping_reason: None,
@@ -407,7 +427,9 @@ impl SessionMachine {
         } else {
             SessionEnd::Idle
         };
-        Expired::Ended(self.mark_ended(reason, ShutdownOutcome::Skipped))
+        let mut released = self.mark_ended(reason, ShutdownOutcome::Skipped);
+        released.at_end = self.at_timed_end.take();
+        Expired::Ended(released)
     }
 
     /// Check idle and lifetime bounds before starting a turn or checkpoint. Only an open session
@@ -477,7 +499,7 @@ impl SessionMachine {
         process().check_not_forked()?;
         self.check_bounds()?;
         let work = self.begin_checkpoint()?;
-        let (made, shutdown) = self.end_checkpoint(work.run(), provenance);
+        let (made, shutdown) = self.end_checkpoint(work.run(provenance));
         if let Some(shutdown) = shutdown {
             let mut noop = noop_reply;
             let done = shutdown.run(&mut noop);
@@ -540,9 +562,8 @@ impl SessionMachine {
     pub fn end_checkpoint(
         &mut self,
         ran: CheckpointRan,
-        provenance: SnapshotProvenance,
     ) -> (Result<Snapshot, CoreError>, Option<ShutdownWork>) {
-        let (live, captured) = match ran.0 {
+        let (live, made) = match ran.0 {
             Ok(pair) => pair,
             Err(e) => {
                 self.mark_ended_and_drop(SessionEnd::SnapshotError, ShutdownOutcome::Skipped);
@@ -552,14 +573,10 @@ impl SessionMachine {
         self.live = Some(live);
         self.phase = SessionPhase::Open;
         self.last_activity = Instant::now();
-        let made = captured.and_then(|image| {
-            let origin = provenance.checkpoint_origin(&image);
-            Snapshot::made(image, origin)
-        });
         let shutdown = self
             .close_requested
             .then(|| self.begin_shutdown(SessionEnd::Closed));
-        (made, shutdown)
+        (made.map(Snapshot::counted), shutdown)
     }
 
     /// Dynamically update the host door's pre-copy request size ceiling without taking any lock.
@@ -622,6 +639,13 @@ impl SessionMachine {
         self.begin_close()
     }
 
+    /// [`Self::begin_abandon`] for a caller whose code failed as it answered the event, with an
+    /// error or a panic of its own. The session ends `error`.
+    pub fn begin_fail(&mut self) -> Closing {
+        self.failed = self.phase == SessionPhase::InTurn;
+        self.begin_abandon()
+    }
+
     /// Begin a close for a caller that leaves at a moment it did not choose, with the turn it
     /// was driving under way or just ended. During a turn this is [`Self::begin_abandon`]. An
     /// open session ends `closed` with its shutdown skipped: the turn that ended handed its
@@ -673,6 +697,7 @@ impl SessionMachine {
             // Whatever is still open here no other ending dealt with: the session ended with
             // none of its program running.
             leave_open_files(&mut live.store, Ending::Lapsed);
+            after_the_last_turn(&mut live.store, &live.instance);
         }
         let grant_guard = self.grant_guard.take();
         self.ended_reason = Some(reason);
@@ -686,8 +711,9 @@ impl SessionMachine {
                 .fetch_sub(1, Ordering::Relaxed);
         }
         Released {
-            _live: live,
-            _grant_guard: grant_guard,
+            live,
+            grant_guard,
+            at_end: None,
         }
     }
 
@@ -736,21 +762,12 @@ impl SessionMachine {
         } else {
             self.fuel_slice
         };
-        let mut deadline = if turn.override_deadline {
+        let time_limit = if turn.override_deadline {
             turn.deadline
         } else {
             turn.deadline.or(self.default_deadline)
         };
-        self.turn_ends_at_lifetime = false;
-        if let Some(life) = self.lifetime {
-            let rem = life.saturating_sub(self.opened_at.elapsed());
-            // Remembered for the turn's end: stopped for time, the session ended at its lifetime.
-            self.turn_ends_at_lifetime = deadline.is_none_or(|d| rem <= d);
-            deadline = Some(match deadline {
-                Some(d) => d.min(rem),
-                None => rem,
-            });
-        }
+        let (lifetime, opened_at) = (self.lifetime, self.opened_at);
         let output_limit = if turn.override_output {
             turn.output.limit_bytes
         } else {
@@ -765,7 +782,6 @@ impl SessionMachine {
             turn.output.stream_to_host,
         );
         live.store.data_mut().limiter.reset_turn_hit();
-        arm_store_epoch(&mut live.store, deadline);
 
         let slot = Arc::clone(&self.slot);
         let cancel = self.cancel.clone();
@@ -774,22 +790,41 @@ impl SessionMachine {
         let stdin_bytes = turn.stdin;
 
         let fut = Box::pin(async move {
-            if max_fuel == Some(0) {
-                // A turn with no fuel is stopped at its limit before its code runs, and the
-                // files an earlier turn left open go as at any stop.
+            // The time limit runs from the turn's first step, which may wait long for a thread.
+            // The session's lifetime has run all the while, and cuts the limit short.
+            let left = lifetime.map(|life| life.saturating_sub(opened_at.elapsed()));
+            // Remembered for the turn's end: stopped for time, the session ended at its lifetime.
+            let ends_at_lifetime =
+                left.is_some_and(|left| time_limit.is_none_or(|limit| left <= limit));
+            let deadline = if ends_at_lifetime { left } else { time_limit };
+            arm_store_epoch(&mut live.store, deadline);
+
+            // A turn whose session is past its lifetime, or one with no fuel, is stopped at its
+            // limit before its code runs, and the files an earlier turn left open go as at any
+            // stop.
+            let stopped = if ends_at_lifetime && left == Some(Duration::ZERO) {
+                Some(Termination::Deadline)
+            } else if max_fuel == Some(0) {
+                Some(Termination::OutOfFuel)
+            } else {
+                None
+            };
+            if let Some(stopped) = stopped {
                 end_open_files(&mut live.store, Ending::Stopped).await;
-                let run = run_output(&mut live.store, Termination::OutOfFuel, Some(0));
+                let run = run_output(&mut live.store, stopped.clone(), Some(0));
                 return Ok(TurnStepFinished {
                     live,
                     output: turn_output(run, true),
-                    fatal_reason: Some(SessionEnd::Stopped(Termination::OutOfFuel)),
+                    fatal_reason: Some(SessionEnd::Stopped(stopped)),
                     ending: Ending::Stopped,
+                    ends_at_lifetime,
                 });
             }
 
             // Arm the turn's real fuel limit and yield interval BEFORE calling ANY guest export
             // (`host_alloc`, `turn_input`, or `turn`) so guest helpers cannot bypass `max_fuel`.
             let budget = arm_guest_fuel(&mut live.store, max_fuel, fuel_slice)?;
+            before_a_turn(&mut live.store, &live.instance);
 
             let host_alloc = live
                 .instance
@@ -827,6 +862,7 @@ impl SessionMachine {
                     .map_err(TurnGuestError::Wasm)
             }
             .await;
+            after_a_turn(&mut live.store, &live.instance);
 
             let rem = live.store.get_fuel().unwrap_or(0);
             let used = budget.saturating_sub(rem);
@@ -853,8 +889,8 @@ impl SessionMachine {
                 }
                 Err(TurnGuestError::Core(err)) => return Err(err),
                 Err(TurnGuestError::Wasm(e)) => {
-                    let mem_hit = live.store.data().limiter.memory_limit_hit();
-                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let growth = live.store.data().limiter.refused();
+                    let (term, fuel_opt) = classify_error(&e, growth, used);
                     let ending = match term {
                         Termination::Exited(_) => Ending::Exited,
                         _ => Ending::Stopped,
@@ -867,25 +903,23 @@ impl SessionMachine {
             // A turn that returns, or quits, hands its open files' writes over here and leaves
             // the files open, so the turn's own writes never wait on a shutdown that may not
             // reach the mount, and its record names any that fail.
-            end_open_files(&mut live.store, ending).await;
+            let cut = end_open_files(&mut live.store, ending).await;
 
             // A cancel of the caller's that came after the program ended itself, during the
-            // hand-over or before the turn's result is made, cut the hand-over short. The turn
-            // is stopped `cancelled`, as one cancelled while its program ran, and so is the
+            // hand-over or before the turn's result is made, cut the hand-over short, and so
+            // did a time limit that left a file not handed over. The turn is stopped
+            // `cancelled` or `timeout`, as one stopped while its program ran, and so is the
             // session: what the caller answered stays answered, and each file still open is
             // closed with no commit, so none is left open with writes it never handed over.
-            let (term, fuel_opt, ended_reason, ending) =
-                if ending != Ending::Stopped && live.store.data().cancel_ends_it() {
+            let stop = live.store.data().stop_in_hand_over(ending, cut);
+            let (term, fuel_opt, ended_reason, ending) = match stop {
+                Some(stop) => {
                     end_open_files(&mut live.store, Ending::Stopped).await;
-                    (
-                        Termination::Cancelled,
-                        None,
-                        Some(SessionEnd::Stopped(Termination::Cancelled)),
-                        Ending::Stopped,
-                    )
-                } else {
-                    (term, fuel_opt, ended_reason, ending)
-                };
+                    let reason = SessionEnd::Stopped(stop.clone());
+                    (stop, None, Some(reason), Ending::Stopped)
+                }
+                None => (term, fuel_opt, ended_reason, ending),
+            };
 
             let run = run_output(&mut live.store, term, fuel_opt);
             let output = turn_output(run, ended_reason.is_some());
@@ -894,6 +928,7 @@ impl SessionMachine {
                 output,
                 fatal_reason: ended_reason,
                 ending,
+                ends_at_lifetime,
             })
         });
 
@@ -925,9 +960,10 @@ impl SessionMachine {
     {
         let (mut output, shutdown) = self.return_turn(finished);
         if let Some(work) = shutdown {
-            let done = work.run(host_handler);
+            let mut done = work.run(host_handler);
+            let record = std::mem::take(&mut done.record);
             self.end_shutdown(done);
-            cancelled_in_shutdown(self.ended(), &mut output);
+            finish_in_shutdown(self.ended(), &mut output, record);
         }
         output
     }
@@ -942,8 +978,14 @@ impl SessionMachine {
     /// decides which, by the same rule that sent its open files.
     pub fn return_turn(
         &mut self,
-        finished: TurnStepFinished,
+        mut finished: TurnStepFinished,
     ) -> (TurnOutput, Option<ShutdownWork>) {
+        if let Some(mut record) = self.opening.take() {
+            let turn = std::mem::take(&mut finished.output.file_record);
+            record.calls = turn.calls.clone();
+            append_failures(&mut record, turn);
+            finished.output.file_record = record;
+        }
         let entering_cwd = std::mem::take(&mut self.entering_cwd);
         if self.phase == SessionPhase::Ended {
             drop(finished.live);
@@ -955,7 +997,9 @@ impl SessionMachine {
             // The caller gave the turn up. The session ends as a close would end it after this
             // turn, an exit or a quit as itself, but the shutdown never runs, and the files the
             // turn left open are closed by the abandon's own row.
+            // A caller whose own code failed ended it by that error, whatever the program did.
             let reason = match finished.ending.after_close() {
+                _ if self.failed => SessionEnd::Error,
                 AfterClose::AsTheTurnEnded => finished.fatal_reason.unwrap_or(SessionEnd::Closed),
                 AfterClose::Shutdown | AfterClose::EndNow => SessionEnd::Closed,
             };
@@ -991,7 +1035,14 @@ impl SessionMachine {
                 });
                 let reason = if output.cwd_not_entered {
                     let line = String::from_utf8_lossy(&output.stderr);
-                    SessionEnd::CwdNotEntered(line.trim_end().to_string())
+                    let mut line = line.trim_end().to_string();
+                    // The program was told only of an I/O error. What the mount itself said is
+                    // for the caller, who gets no record from a session that did not start.
+                    if let Some(fault) = output.file_record.faults.first() {
+                        let (method, path, error) = (&fault.method, &fault.path, &fault.error);
+                        line.push_str(&format!(" ({method} {path}: {error})"));
+                    }
+                    SessionEnd::CwdNotEntered(line)
                 } else {
                     SessionEnd::Quit
                 };
@@ -1003,7 +1054,7 @@ impl SessionMachine {
                 // ended the session at its lifetime, the bound its caller set, and the
                 // session says so. The turn's own result still says `timeout`.
                 let reason = match reason {
-                    SessionEnd::Stopped(Termination::Deadline) if self.turn_ends_at_lifetime => {
+                    SessionEnd::Stopped(Termination::Deadline) if finished.ends_at_lifetime => {
                         SessionEnd::Lifetime
                     }
                     reason => reason,
@@ -1038,8 +1089,20 @@ pub enum Expired {
 /// drops it once it has let the session's lock go, so a read of the session's reason can see it
 /// ended a moment before its memory is back; [`SharedMachine::wait_ended`] returns only after.
 pub struct Released {
-    _live: Option<LiveInstance>,
-    _grant_guard: Option<ActiveGrantGuard>,
+    live: Option<LiveInstance>,
+    grant_guard: Option<ActiveGrantGuard>,
+    /// What the owner has done after, when the timer ended the session.
+    at_end: Option<AtEnd>,
+}
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        drop(self.live.take());
+        drop(self.grant_guard.take());
+        if let Some(work) = self.at_end.take() {
+            work();
+        }
+    }
 }
 
 /// What [`SessionMachine::begin_close`] did.
@@ -1072,12 +1135,20 @@ pub struct ShutdownDone {
     /// The reason the session ends with.
     pub reason: SessionEnd,
     pub outcome: ShutdownOutcome,
+    /// What the shutdown did on the mounts, for a quit's turn, whose result is made after it,
+    /// and for a binding that tells its caller of a mount that failed at a close.
+    pub record: FileRecord,
 }
 
 impl ShutdownWork {
     /// The reason the session ends with once this shutdown returns.
     pub fn reason(&self) -> &SessionEnd {
         &self.reason
+    }
+
+    /// The handle that stops this shutdown, for a host whose own code failed in it.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.cancel.clone()
     }
 
     /// Whether this shutdown runs any of the program, and not only closes its open files.
@@ -1087,10 +1158,14 @@ impl ShutdownWork {
 
     /// Run the program's shutdown, forwarding its host requests to `host_handler`, and free the
     /// session's store after it.
-    pub fn run<F>(self, host_handler: &mut F) -> ShutdownDone
+    pub fn run<F>(mut self, host_handler: &mut F) -> ShutdownDone
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
+        // What the shutdown writes is no turn's.
+        if let Some(live) = self.live.as_mut() {
+            after_the_last_turn(&mut live.store, &live.instance);
+        }
         let unrun = match self.unrun {
             Some(ending) => Some(ending),
             None => self.timeout.is_zero().then_some(Ending::ClosedUnrun),
@@ -1098,14 +1173,14 @@ impl ShutdownWork {
         // A quit's shutdown runs before its turn's result is made, so the caller's own cancel
         // there stops the turn as a cancel anywhere else in it does.
         let quit_cancel = (self.reason == SessionEnd::Quit).then(|| self.cancel.clone());
-        let outcome = match (self.live, unrun) {
-            (None, _) => ShutdownOutcome::Skipped,
+        let (outcome, record) = match (self.live, unrun) {
+            (None, _) => (ShutdownOutcome::Skipped, FileRecord::default()),
             (Some(live), Some(ending)) => {
                 // The program has no time to shut down, or its caller gave its turn up, but
                 // each handle it holds on a served mount is still closed, uncommitted, as at
                 // any other end.
                 close_open_handles(live, &self.slot, host_handler, ending);
-                ShutdownOutcome::Skipped
+                (ShutdownOutcome::Skipped, FileRecord::default())
             }
             (Some(live), None) => {
                 // A sleep in the shutdown is a real wait, which the engine cuts at the shutdown's
@@ -1118,27 +1193,30 @@ impl ShutdownWork {
                     }
                     other => host_handler(seq, other),
                 };
-                let outcome = run_shutdown(
+                let (outcome, record) = run_shutdown(
                     live,
                     &self.slot,
                     self.timeout,
                     (self.fuel, self.slice),
                     &mut waiting,
                 );
-                // The files not yet handed over when the cancel came were closed with no
-                // commit, so the shutdown was cut short, and the session ends `cancelled`.
+                // The caller cancelled the turn, so the session ends `cancelled`. How the
+                // shutdown went is its own to say: a cancel that came once every file was
+                // handed over cut nothing short.
                 if quit_cancel.is_some_and(|c| c.callers_cancel()) {
                     return ShutdownDone {
                         reason: SessionEnd::Stopped(Termination::Cancelled),
-                        outcome: ShutdownOutcome::Trapped("cancelled".to_string()),
+                        outcome,
+                        record,
                     };
                 }
-                outcome
+                (outcome, record)
             }
         };
         ShutdownDone {
             reason: self.reason,
             outcome,
+            record,
         }
     }
 }
@@ -1163,9 +1241,11 @@ fn close_open_handles<F>(
     );
 }
 
-/// Stop `output`, a quit's turn, `cancelled` when the caller's cancel came in its shutdown and
-/// the session `ended` so, since the turn's result is made only once the shutdown has run.
-pub fn cancelled_in_shutdown(ended: Option<&SessionEnd>, output: &mut TurnOutput) {
+/// Finish `output`, a quit's turn, whose result is made only once the shutdown has run. Its
+/// record takes what failed in the shutdown, by the shutdown's own `record`, and the turn is
+/// stopped `cancelled` when the caller's cancel came there and the session `ended` so.
+pub fn finish_in_shutdown(ended: Option<&SessionEnd>, output: &mut TurnOutput, record: FileRecord) {
+    append_failures(&mut output.file_record, record);
     if ended == Some(&SessionEnd::Stopped(Termination::Cancelled))
         && output.termination != Termination::Cancelled
     {
@@ -1182,14 +1262,16 @@ fn is_program_exit(err: &wasmtime::Error) -> bool {
     )
 }
 
-/// Run `shutdown` in `live` within `timeout` and its fuel, and drop the store after.
+/// Run `shutdown` in `live` within `timeout` and its fuel, and drop the store after. The time
+/// bounds the hand-over of its files too, so a shutdown that returned, and whose files could not
+/// all be handed over, was stopped.
 fn run_shutdown<F>(
     mut live: LiveInstance,
     slot: &SharedStepSlot,
     timeout: Duration,
     (fuel, slice): (Option<u64>, u64),
     host_handler: &mut F,
-) -> ShutdownOutcome
+) -> (ShutdownOutcome, FileRecord)
 where
     F: FnMut(u64, HostRequest) -> HostReply,
 {
@@ -1199,7 +1281,8 @@ where
         Box::pin(async move {
             if fuel == Some(0) {
                 end_open_files(&mut live.store, Ending::Stopped).await;
-                return Ok(ShutdownOutcome::Trapped("out of fuel".to_string()));
+                let record = live.store.data_mut().wasi.take_file_record();
+                return Ok((ShutdownOutcome::Trapped("out of fuel".to_string()), record));
             }
             let _ = arm_guest_fuel(&mut live.store, fuel, slice)?;
             // A shutdown that ends with an exit of the program's own, as an exit handler may,
@@ -1238,12 +1321,23 @@ where
                 ShutdownOutcome::Trapped(_) => Ending::Stopped,
                 ShutdownOutcome::Skipped => Ending::ClosedUnrun,
             };
-            end_open_files(&mut live.store, ending).await;
-            Ok(outcome)
+            let cut = end_open_files(&mut live.store, ending).await;
+            let outcome = match outcome {
+                ShutdownOutcome::Clean if cut => {
+                    ShutdownOutcome::Trapped("stopped as it handed its files over".to_string())
+                }
+                outcome => outcome,
+            };
+            Ok((outcome, live.store.data_mut().wasi.take_file_record()))
         }),
         host_handler,
     );
-    res.unwrap_or_else(|e| ShutdownOutcome::Trapped(e.to_string()))
+    res.unwrap_or_else(|e| {
+        (
+            ShutdownOutcome::Trapped(e.to_string()),
+            FileRecord::default(),
+        )
+    })
 }
 
 /// A snapshot's work, out of the machine: the program's `checkpoint(1)`, the copy of its
@@ -1256,13 +1350,13 @@ pub struct CheckpointWork {
 }
 
 /// What a snapshot's work handed back, for [`SessionMachine::end_checkpoint`]: the store and
-/// the memory, or the program's refusal with the store; or the failure that lost the store.
-pub struct CheckpointRan(Result<(LiveInstance, Result<Vec<u8>, CoreError>), CoreError>);
+/// the snapshot, or the program's refusal with the store; or the failure that lost the store.
+pub struct CheckpointRan(Result<(LiveInstance, Result<Snapshot, CoreError>), CoreError>);
 
 impl CheckpointWork {
-    /// Run the program's `checkpoint` with a host that answers nothing, and copy its memory.
-    /// `checkpoint(0)` runs even when the copy fails.
-    pub fn run(self) -> CheckpointRan {
+    /// Run the program's `checkpoint` with a host that answers nothing, and make a snapshot of its
+    /// memory, whose origin `provenance` tells. `checkpoint(0)` runs even when that fails.
+    pub fn run(self, provenance: SnapshotProvenance) -> CheckpointRan {
         let CheckpointWork {
             mut live,
             slot,
@@ -1296,18 +1390,21 @@ impl CheckpointWork {
                     };
                     return Ok((live, Err(refused)));
                 }
-                let captured = live
+                let made = live
                     .instance
                     .get_memory(&mut live.store, "memory")
                     .ok_or_else(|| CoreError::MissingExport("memory".to_string()))
-                    .map(|mem| mem.data(&live.store).to_vec());
+                    .and_then(|mem| {
+                        let origin = |image: &[u8]| provenance.checkpoint_origin(image);
+                        Snapshot::made(mem.data(&live.store), origin)
+                    });
                 checkpoint_fn
                     .call_async(&mut live.store, 0)
                     .await
                     .map_err(|e| {
                         stopped(format!("the program was stopped as it resumed: {e:#}"))
                     })?;
-                Ok((live, captured))
+                Ok((live, made))
             }),
             &mut noop_host,
         ))
@@ -1435,6 +1532,23 @@ impl SharedMachine {
         shared
     }
 
+    /// Do `work` once the timer has ended the session, on the timer's thread and with none of
+    /// its locks held, so `work` must be short. An end by a call does not do it, since the
+    /// caller knows of that end. A session that has ended already does it now.
+    pub fn at_timed_end(&self, work: impl FnOnce() + Send + 'static) {
+        let work: AtEnd = Box::new(work);
+        let now = self.with(|m| {
+            if m.phase == SessionPhase::Ended {
+                return Some(work);
+            }
+            m.at_timed_end = Some(work);
+            None
+        });
+        if let Some(work) = now {
+            work();
+        }
+    }
+
     /// The session's number in its timer's queue.
     pub fn number(&self) -> u64 {
         self.inner.number
@@ -1517,6 +1631,8 @@ pub struct TurnStepFinished {
     fatal_reason: Option<SessionEnd>,
     /// How the turn ended, as the rule for its open files saw it.
     ending: Ending,
+    /// The turn had the session's lifetime as its deadline, not a time of its own.
+    ends_at_lifetime: bool,
 }
 
 /// One step outcome from a suspendable session turn.
@@ -1698,11 +1814,11 @@ where
     store.limiter(|s| &mut s.limiter);
     arm_store_epoch(&mut store, config.default_deadline);
 
-    let prelude_bytes = prelude_code.as_bytes().to_vec();
+    let prelude_code = prelude_code.to_string();
     let max_fuel = config.default_fuel_limit;
     let fuel_slice = config.fuel_slice;
 
-    let (image, used_fuel) = poll_sync_future(
+    poll_sync_future(
         &slot,
         Box::pin(async move {
             let pre_budget = if is_start_free {
@@ -1714,17 +1830,17 @@ where
                 Some(arm_guest_fuel(&mut store, max_fuel, fuel_slice)?)
             };
             let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
-                if is_pool_exhausted_error(&e) {
-                    CoreError::PoolExhausted
+                if let Some(refused) = has_no_room(&e) {
+                    refused
                 } else {
-                    let mem_hit = store.data().limiter.memory_limit_hit();
+                    let growth = store.data().limiter.refused();
                     let used = if let Some(b) = pre_budget {
                         let rem = store.get_fuel().unwrap_or(0);
                         b.saturating_sub(rem)
                     } else {
                         0
                     };
-                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let (term, fuel_opt) = classify_error(&e, growth, used);
                     let reason = term
                         .trapped_string()
                         .unwrap_or_else(|| "stopped".to_string());
@@ -1743,17 +1859,17 @@ where
                 .get_typed_func::<(i32, i32), i32>(&mut store, "prepare")
                 .map_err(|_| CoreError::MissingExport("prepare".to_string()))?;
 
-            let ptr = if prelude_bytes.is_empty() {
+            let ptr = if prelude_code.is_empty() {
                 0i32
             } else {
                 let p = host_alloc
-                    .call_async(&mut store, prelude_bytes.len() as i32)
+                    .call_async(&mut store, prelude_code.len() as i32)
                     .await
                     .map_err(|e| {
-                        let mem_hit = store.data().limiter.memory_limit_hit();
+                        let growth = store.data().limiter.refused();
                         let rem = store.get_fuel().unwrap_or(0);
                         let used = budget.saturating_sub(rem);
-                        let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                        let (term, fuel_opt) = classify_error(&e, growth, used);
                         let reason = term
                             .trapped_string()
                             .unwrap_or_else(|| "stopped".to_string());
@@ -1770,18 +1886,18 @@ where
                         None,
                     ));
                 }
-                write_guest_bytes(&mut store, &instance, p as u32, &prelude_bytes)?;
+                write_guest_bytes(&mut store, &instance, p as u32, prelude_code.as_bytes())?;
                 p
             };
 
             let rc = prepare_fn
-                .call_async(&mut store, (ptr, prelude_bytes.len() as i32))
+                .call_async(&mut store, (ptr, prelude_code.len() as i32))
                 .await
                 .map_err(|e| {
-                    let mem_hit = store.data().limiter.memory_limit_hit();
+                    let growth = store.data().limiter.refused();
                     let rem = store.get_fuel().unwrap_or(0);
                     let used = budget.saturating_sub(rem);
-                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let (term, fuel_opt) = classify_error(&e, growth, used);
                     let last_line = last_stderr_line(&store);
                     // Code that ends the program outright was not stopped at a limit: it exited,
                     // and the refusal says so in the words of code that returned a failure.
@@ -1838,13 +1954,13 @@ where
             let mem = instance
                 .get_memory(&mut store, "memory")
                 .ok_or_else(|| CoreError::MissingExport("memory".to_string()))?;
-            Ok((mem.data(&store).to_vec(), used))
+            Snapshot::made(mem.data(&store), |image| {
+                provenance.prelude_origin(image, &prelude_code, Some(used))
+            })
         }),
         &mut host_handler,
-    )?;
-
-    let origin = provenance.prelude_origin(&image, prelude_code, Some(used_fuel));
-    Snapshot::made(image, origin)
+    )
+    .map(Snapshot::counted)
 }
 
 /// The last line the program wrote to standard error that says anything.

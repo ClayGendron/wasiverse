@@ -1,14 +1,20 @@
-/* Wasiverse JS/TS sandbox host over QuickJS-ng 0.18.0 + OXC + SQLite 3.54.1. */
+/* Wasiverse JS/TS sandbox host over QuickJS-ng 0.18.0 + OXC + SQLite 3.55.0. */
 #include "quickjs.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wasi/api.h>
+#include <wasi/libc-environ.h>
+#include <wasi/libc.h>
+
+/* wasi-libc's working directory, whose meaning is that of its chdir.c and getcwd.c. */
+extern char *__wasilibc_cwd;
 
 extern void wasiverse_register_host_door(JSContext *ctx, JSValue global);
 extern void wasiverse_register_sqlite(JSContext *ctx, JSValue global);
 extern void wasiverse_register_wasi_io(JSContext *ctx, JSValue global);
+extern void wasiverse_register_text(JSContext *ctx, JSValue global);
 
 /* Rust staticlib exports (guests/js/src/lib.rs) */
 extern void wasiverse_js_free(uint8_t *ptr, size_t len);
@@ -221,6 +227,57 @@ static JSValue js_semver(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     return JS_NewInt32(ctx, rc);
 }
 
+/* The state Math.random draws from. A new seed replaces it in place, so a reference to Math.random
+ * kept before a snapshot draws from the new seed too. */
+static uint32_t random_state[4];
+
+static uint32_t rotl32(uint32_t x, int k) { return (x << k) | (x >> (32 - k)); }
+
+/* Math.random, one draw of xoshiro128** of 32 bits. */
+static JSValue js_math_random(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)ctx;
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    uint32_t *s = random_state;
+    uint32_t result = rotl32(s[1] * 5u, 7) * 9u;
+    uint32_t t = s[1] << 9;
+    s[2] ^= s[0];
+    s[3] ^= s[1];
+    s[1] ^= s[2];
+    s[0] ^= s[3];
+    s[2] ^= t;
+    s[3] = rotl32(s[3], 11);
+    return JS_NewFloat64(ctx, (double)result / 4294967296.0);
+}
+
+/* Seeds Math.random from the run's own source of random bytes, so a run with a seed of its own is
+ * the same each time. A state of all zeros would stay there, so no word of the seed is zero. */
+static JSValue js_seed_math_random(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    static const uint32_t IN_PLACE_OF_ZERO[4] = {0x9e3779b9u, 0x243f6a88u, 0xb7e15162u, 0x6a09e667u};
+    uint32_t seed[4];
+    __wasi_errno_t err = __wasi_random_get((uint8_t *)seed, sizeof seed);
+    if (err != __WASI_ERRNO_SUCCESS)
+        return JS_ThrowPlainError(ctx, "WASI random_get failed (%d)", (int)err);
+    for (int i = 0; i < 4; i++) random_state[i] = seed[i] ? seed[i] : IN_PLACE_OF_ZERO[i];
+    return JS_UNDEFINED;
+}
+
+/* Set while a module's text is compiled, and what it imports with it. What a static import asks
+ * for and the program does not know is then an error of its syntax. */
+static int compiling;
+
+static JSValue compile_module(JSContext *ctx, const char *code, size_t len, const char *name) {
+    int outer = compiling;
+    compiling = 1;
+    JSValue module = JS_Eval(ctx, code, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    compiling = outer;
+    return module;
+}
+
 static JSValue js_eval_module(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 2) return JS_ThrowTypeError(ctx, "evalModule expects (code, filename)");
@@ -232,11 +289,13 @@ static JSValue js_eval_module(JSContext *ctx, JSValueConst this_val, int argc, J
         if (fname) JS_FreeCString(ctx, fname);
         return JS_EXCEPTION;
     }
-    int flags = JS_EVAL_TYPE_MODULE;
+    JSValue res;
     if (argc >= 3 && JS_ToBool(ctx, argv[2]) == 0) {
-        flags = JS_EVAL_TYPE_GLOBAL;
+        res = JS_Eval(ctx, code, clen, fname, JS_EVAL_TYPE_GLOBAL);
+    } else {
+        res = compile_module(ctx, code, clen, fname);
+        if (!JS_IsException(res)) res = JS_EvalFunction(ctx, res);
     }
-    JSValue res = JS_Eval(ctx, code, clen, fname, flags);
     JS_FreeCString(ctx, code);
     JS_FreeCString(ctx, fname);
     return res;
@@ -266,7 +325,81 @@ static char *wasiverse_module_normalize(JSContext *ctx, const char *base_name,
     return copy;
 }
 
-static JSModuleDef *wasiverse_module_loader(JSContext *ctx, const char *module_name, void *opaque) {
+/* A static import's fault is a SyntaxError of its module, and an import() call's a TypeError. */
+static void throw_import_error(JSContext *ctx, const char *format, const char *named) {
+    char message[256];
+    snprintf(message, sizeof message, format, named);
+    if (compiling)
+        JS_ThrowSyntaxError(ctx, "%s", message);
+    else
+        JS_ThrowTypeError(ctx, "%s", message);
+}
+
+/* The attributes an import gives, checked as the code is parsed or the import() is called: the one
+ * key is `type`, and its value names a kind of module this program reads. Any other is refused, so
+ * a file is never read as something other than what the import asked for. */
+static int wasiverse_module_check_attributes(JSContext *ctx, void *opaque, JSValueConst attributes) {
+    (void)opaque;
+    static const char *const TYPES[] = {"json", "text", "bytes"};
+    JSPropertyEnum *keys = NULL;
+    uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(ctx, &keys, &count, attributes, JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK))
+        return -1;
+    int ret = 0;
+    for (uint32_t i = 0; i < count && ret == 0; i++) {
+        const char *key = JS_AtomToCString(ctx, keys[i].atom);
+        JSValue held = JS_GetProperty(ctx, attributes, keys[i].atom);
+        const char *value = JS_IsException(held) ? NULL : JS_ToCString(ctx, held);
+        JS_FreeValue(ctx, held);
+        if (!key || !value) {
+            ret = -1;
+        } else if (strcmp(key, "type") != 0) {
+            throw_import_error(ctx, "import attribute '%s' is not supported", key);
+            ret = -1;
+        } else {
+            size_t t = 0;
+            while (t < sizeof TYPES / sizeof *TYPES && strcmp(value, TYPES[t]) != 0) t++;
+            if (t == sizeof TYPES / sizeof *TYPES) {
+                throw_import_error(ctx, "import type '%s' is not supported: the types are json, text, and bytes",
+                                   value);
+                ret = -1;
+            }
+        }
+        if (key) JS_FreeCString(ctx, key);
+        if (value) JS_FreeCString(ctx, value);
+    }
+    JS_FreePropertyEnum(ctx, keys, count);
+    return ret;
+}
+
+static int wasiverse_data_module_init(JSContext *ctx, JSModuleDef *m) {
+    return JS_SetModuleExport(ctx, m, "default", JS_GetModulePrivateValue(ctx, m));
+}
+
+/* A module whose one export, `default`, is the `value` of `data`, the loader's answer for a file
+ * read as JSON, text, or bytes. The bytes are the module's own and no code can change them. */
+static JSModuleDef *wasiverse_data_module(JSContext *ctx, const char *module_name, JSValueConst data) {
+    JSValue value = JS_GetPropertyStr(ctx, data, "value");
+    if (JS_IsException(value)) return NULL;
+    if (JS_GetTypedArrayType(value) == JS_TYPED_ARRAY_UINT8) {
+        JSValue buffer = JS_GetTypedArrayBuffer(ctx, value, NULL, NULL, NULL);
+        JS_SetImmutableArrayBuffer(buffer, true);
+        JS_FreeValue(ctx, buffer);
+    }
+    JSModuleDef *m = JS_NewCModule(ctx, module_name, wasiverse_data_module_init);
+    if (!m) {
+        JS_FreeValue(ctx, value);
+        return NULL;
+    }
+    JS_AddModuleExport(ctx, m, "default");
+    JS_SetModulePrivateValue(ctx, m, value);
+    return m;
+}
+
+/* The program's own loader is asked for the file as the type the import names, or as "" when it
+ * names none. It answers with a module's source text, or with an object that holds data. */
+static JSModuleDef *wasiverse_module_loader(JSContext *ctx, const char *module_name, void *opaque,
+                                            JSValueConst attributes) {
     (void)opaque;
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue fn = JS_GetPropertyStr(ctx, global, "__load_module_source");
@@ -276,17 +409,24 @@ static JSModuleDef *wasiverse_module_loader(JSContext *ctx, const char *module_n
         JS_ThrowReferenceError(ctx, "module loader unavailable for '%s'", module_name);
         return NULL;
     }
-    JSValue arg = JS_NewString(ctx, module_name);
-    JSValue src_val = JS_Call(ctx, fn, JS_UNDEFINED, 1, &arg);
-    JS_FreeValue(ctx, arg);
+    JSValue type = JS_IsObject(attributes) ? JS_GetPropertyStr(ctx, attributes, "type") : JS_UNDEFINED;
+    if (JS_IsUndefined(type)) type = JS_NewString(ctx, "");
+    JSValue args[2] = {JS_NewString(ctx, module_name), type};
+    JSValue src_val = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+    JS_FreeValue(ctx, args[0]);
+    JS_FreeValue(ctx, args[1]);
     JS_FreeValue(ctx, fn);
     if (JS_IsException(src_val)) return NULL;
+    if (JS_IsObject(src_val)) {
+        JSModuleDef *data = wasiverse_data_module(ctx, module_name, src_val);
+        JS_FreeValue(ctx, src_val);
+        return data;
+    }
     size_t len = 0;
     const char *src = JS_ToCStringLen(ctx, &len, src_val);
     JS_FreeValue(ctx, src_val);
     if (!src) return NULL;
-    JSValue func_val = JS_Eval(ctx, src, len, module_name,
-                               JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue func_val = compile_module(ctx, src, len, module_name);
     JS_FreeCString(ctx, src);
     if (JS_IsException(func_val)) return NULL;
     JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(func_val);
@@ -427,9 +567,95 @@ int wasiverse_js_take_rejections(JSContext *ctx, int report) {
     return count;
 }
 
-/* A runtime and its context with the program's own functions and the bootstrap evaluated, argv
- * given as the program's arguments. Returns 0, or 1 when the bootstrap threw (printed). */
-int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char **argv) {
+/* Set while the program is made, when its clock is the build machine's. */
+static int making;
+
+/* The C library's own reading of a clock. A program being made reads zero, so two builds of it are
+ * the same bytes; a call reads its host's clock. */
+__wasi_errno_t __real___wasi_clock_time_get(__wasi_clockid_t id, __wasi_timestamp_t precision,
+                                            __wasi_timestamp_t *time);
+__wasi_errno_t __wrap___wasi_clock_time_get(__wasi_clockid_t id, __wasi_timestamp_t precision,
+                                            __wasi_timestamp_t *time);
+__wasi_errno_t __wrap___wasi_clock_time_get(__wasi_clockid_t id, __wasi_timestamp_t precision,
+                                            __wasi_timestamp_t *time) {
+    if (making) {
+        *time = 0;
+        return __WASI_ERRNO_SUCCESS;
+    }
+    return __real___wasi_clock_time_get(id, precision, time);
+}
+
+extern unsigned char __stack_low;
+
+/* Zero the stack below the current frame: dead bytes from earlier calls would otherwise land in
+ * the program as it is made, and in a snapshot. */
+__attribute__((noinline)) void wasiverse_js_clear_unused_stack(void) {
+    volatile unsigned char here = 0;
+    unsigned char *low = &__stack_low;
+    unsigned char *top = (unsigned char *)&here - 256;
+    if (top > low) memset(low, 0, (size_t)(top - low));
+}
+
+/* The instance's arguments from WASI, kept for the life of the instance. */
+static char **wasi_argv(int *argc) {
+    __wasi_size_t n = 0, size = 0;
+    *argc = 0;
+    if (__wasi_args_sizes_get(&n, &size) != 0) return NULL;
+    char **argv = (char **)calloc(n + 1, sizeof(char *));
+    char *buf = (char *)malloc(size ? size : 1);
+    if (argv == NULL || buf == NULL || __wasi_args_get((uint8_t **)argv, (uint8_t *)buf) != 0) {
+        free(argv);
+        free(buf);
+        return NULL;
+    }
+    *argc = (int)n;
+    return argv;
+}
+
+/* What an instance must not keep from the one its memory was made in, before anything of the
+ * call is read: the preopened folders, the environment, and the working directory. */
+void wasiverse_js_forget_host(void) {
+    __wasilibc_reset_preopens();
+    __wasilibc_deinitialize_environ();
+    __wasilibc_initialize_environ();
+    if (strcmp(__wasilibc_cwd, "/") != 0) {
+        char *root = strdup("/");
+        if (root != NULL) {
+            free(__wasilibc_cwd);
+            __wasilibc_cwd = root;
+        }
+    }
+}
+
+/* The start of a call, once its working directory is entered: the bootstrap takes the call's own
+ * arguments, environment, clock, and random numbers. `fresh` is 0 in a session started from a
+ * snapshot, whose clock goes on. Returns 0, or -1 when it threw (printed). */
+int wasiverse_js_resume(JSRuntime *rt, JSContext *ctx, int fresh) {
+    JS_UpdateStackTop(rt);
+    int argc = 0;
+    char **argv = wasi_argv(&argc);
+    JSValue list = JS_NewArray(ctx);
+    for (int i = 0; i < argc; i++)
+        JS_SetPropertyUint32(ctx, list, (uint32_t)i, JS_NewString(ctx, argv[i] ? argv[i] : ""));
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue resume = JS_GetPropertyStr(ctx, global, "__wasiverse_resume");
+    JS_FreeValue(ctx, global);
+    JSValue args[2] = {list, JS_NewBool(ctx, fresh)};
+    JSValue done = JS_Call(ctx, resume, JS_UNDEFINED, 2, args);
+    JS_FreeValue(ctx, resume);
+    JS_FreeValue(ctx, list);
+    if (JS_IsException(done)) {
+        wasiverse_js_print_exception(ctx);
+        return -1;
+    }
+    JS_FreeValue(ctx, done);
+    return 0;
+}
+
+/* A runtime and its context with the program's own functions and the bootstrap evaluated, with
+ * nothing of any one call in it. The build runs it and keeps the memory it leaves, so a call
+ * starts with it done. Returns 0, or 1 when the bootstrap threw (printed). */
+static int make_runtime(JSRuntime **rt_out, JSContext **ctx_out) {
     JSRuntime *rt = JS_NewRuntime();
     *rt_out = rt;
     *ctx_out = NULL;
@@ -440,7 +666,8 @@ int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char *
     /* Bound JS C-stack recursion to <= 2 MiB (<= 8 MiB Wasm stack / 4) so stack overflows raise
      * catchable RangeError instead of trapping WebAssembly linear memory. */
     JS_SetMaxStackSize(rt, 2u * 1024u * 1024u);
-    JS_SetModuleLoaderFunc(rt, wasiverse_module_normalize, wasiverse_module_loader, NULL);
+    JS_SetModuleLoaderFunc2(rt, wasiverse_module_normalize, wasiverse_module_loader,
+                            wasiverse_module_check_attributes, NULL);
     JS_SetHostPromiseRejectionTracker(rt, wasiverse_promise_rejection_tracker, &rejections);
 
     JSContext *ctx = JS_NewContext(rt);
@@ -453,6 +680,7 @@ int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char *
     wasiverse_register_host_door(ctx, global);
     wasiverse_register_sqlite(ctx, global);
     wasiverse_register_wasi_io(ctx, global);
+    wasiverse_register_text(ctx, global);
 
     JS_SetPropertyStr(ctx, global, "__oxc_transpile", JS_NewCFunction(ctx, js_oxc_transpile, "__oxc_transpile", 2));
     JS_SetPropertyStr(ctx, global, "__parse_toml", JS_NewCFunction(ctx, js_parse_toml, "__parse_toml", 1));
@@ -462,12 +690,13 @@ int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char *
     JS_SetPropertyStr(ctx, global, "__glob_match", JS_NewCFunction(ctx, js_glob_match, "__glob_match", 2));
     JS_SetPropertyStr(ctx, global, "__semver", JS_NewCFunction(ctx, js_semver, "__semver", 3));
     JS_SetPropertyStr(ctx, global, "__eval_code", JS_NewCFunction(ctx, js_eval_module, "__eval_code", 3));
+    JS_SetPropertyStr(ctx, global, "__seed_math_random",
+                      JS_NewCFunction(ctx, js_seed_math_random, "__seed_math_random", 0));
+    JSValue math = JS_GetPropertyStr(ctx, global, "Math");
+    JS_DefinePropertyValueStr(ctx, math, "random", JS_NewCFunction(ctx, js_math_random, "random", 0),
+                              JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    JS_FreeValue(ctx, math);
 
-    JSValue js_argv = JS_NewArray(ctx);
-    for (int i = 0; i < argc; i++) {
-        JS_SetPropertyUint32(ctx, js_argv, (uint32_t)i, JS_NewString(ctx, argv[i] ? argv[i] : ""));
-    }
-    JS_SetPropertyStr(ctx, global, "__raw_argv", js_argv);
     JS_FreeValue(ctx, global);
 
     JSValue boot = JS_Eval(ctx, (const char *)wasiverse_bootstrap_js, wasiverse_bootstrap_js_len,
@@ -477,7 +706,15 @@ int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char *
         return 1;
     }
     JS_FreeValue(ctx, boot);
+    JS_RunGC(rt);
     return 0;
+}
+
+int wasiverse_js_make(JSRuntime **rt_out, JSContext **ctx_out) {
+    making = 1;
+    int failed = make_runtime(rt_out, ctx_out);
+    making = 0;
+    return failed;
 }
 
 /* process.exitCode, read when a run or a turn ends from the bootstrap's own record of it, so no
@@ -516,48 +753,4 @@ int wasiverse_js_emit_exit(JSContext *ctx, int status) {
     }
     JS_FreeValue(ctx, fn);
     return rc;
-}
-
-int main(int argc, char **argv) {
-    JSRuntime *rt = NULL;
-    JSContext *ctx = NULL;
-    int exit_code = 0;
-    if (wasiverse_js_start(&rt, &ctx, argc, argv) != 0) {
-        exit_code = 1;
-    } else {
-        JSValue g2 = JS_GetGlobalObject(ctx);
-        JSValue run_cli = JS_GetPropertyStr(ctx, g2, "__wasiverse_main");
-        JS_FreeValue(ctx, g2);
-        if (JS_IsFunction(ctx, run_cli)) {
-            JSValue res = JS_Call(ctx, run_cli, JS_UNDEFINED, 0, NULL);
-            if (JS_IsException(res)) {
-                wasiverse_js_print_exception(ctx);
-                exit_code = 1;
-            } else {
-                int32_t code = 0;
-                if (JS_IsNumber(res) && JS_ToInt32(ctx, &code, res) == 0) exit_code = code;
-                JS_FreeValue(ctx, res);
-                if (wasiverse_js_drain(rt, ctx) != 0) exit_code = 1;
-                if (wasiverse_js_take_rejections(ctx, 1) > 0 && exit_code == 0) exit_code = 1;
-                /* Check if async runner / bun:test updated process.exitCode */
-                int32_t pec = wasiverse_js_exit_code(ctx);
-                if (pec != 0) exit_code = pec;
-            }
-            if (wasiverse_js_emit_exit(ctx, exit_code) != 0 && exit_code == 0) exit_code = 1;
-        }
-        JS_FreeValue(ctx, run_cli);
-    }
-
-    if (ctx) {
-        for (int i = 0; i < rejections.count; i++) {
-            JS_FreeValue(ctx, rejections.items[i].promise);
-            free(rejections.items[i].msg);
-        }
-        rejections.count = 0;
-    }
-    free(rejections.items);
-    rejections.items = NULL;
-    if (ctx) JS_FreeContext(ctx);
-    if (rt) JS_FreeRuntime(rt);
-    return exit_code;
 }

@@ -351,6 +351,32 @@ testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (s
   assert.equal(server.hits, 0);
 });
 
+// A writable grant over the folder that serves an entry of the import path is refused in words
+// that name the entry as Node writes the option, with the caller's own paths as they are.
+testCase("a_grant_over_an_import_path_entry_is_named_as_node_writes_it", async (server) => {
+  const store = pythonStore();
+  if (store === null) return "skipped";
+  const host = fs.mkdtempSync(path.join(scratch, "import_path[0]-"));
+  fs.mkdirSync(path.join(host, "lib"));
+  const [code, message] = await child(
+    `try {
+       api.run("python", ["-c", "pass"], {
+         importPath: ["/lib"],
+         grants: [
+           { hostPath: ${JSON.stringify(path.join(host, "lib"))}, sandboxPath: "/lib" },
+           { hostPath: ${JSON.stringify(host)}, sandboxPath: "/work", writable: true },
+         ],
+       });
+     } catch (e) { return [e.code, e.message]; }`,
+    { store, baseUrl: server.url }
+  );
+  assert.equal(code, "ERR_WASIVERSE_INVALID_GRANT");
+  assert.equal(
+    message,
+    "invalid grant or mount configuration: writable grant '" + host + "' overlaps importPath[0] '/lib' (served by grants[0], whose folder holds it)"
+  );
+});
+
 testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) => {
   const store = pythonStore();
   if (store === null) return "skipped";
@@ -387,6 +413,30 @@ testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) =>
     numpy: true,
   });
   assert.equal(server.hits, 0);
+});
+
+testCase("each_display_and_the_value_have_their_own_bytes", async (server) => {
+  const store = pythonStore();
+  if (store === null) return "skipped";
+  const out = await child(
+    `const code = [
+       "class P:",
+       "    def __init__(s, b): s.b = b",
+       "    def _repr_png_(s): return s.b",
+       "display(P(b'first')); display('text'); display(P(b'second'))",
+       "P(b'value')",
+     ].join("\\n");
+     const shown = (d) => [d.data["image/png"], d.data["text/plain"]].map((v) => (Buffer.isBuffer(v) ? v.toString() : typeof v));
+     const all = (done) => [...done.displays, done.value].map(shown);
+     const session = api.openSession("python", { results: true });
+     const turn = session.run(code);
+     session.close();
+     const ran = api.run("python", ["-c", code], { results: true });
+     return [ran, await api.runAsync("python", ["-c", code], { results: true }), turn].map(all);`,
+    { store, baseUrl: server.url }
+  );
+  const shown = [["first", "string"], ["undefined", "string"], ["second", "string"], ["value", "string"]];
+  assert.deepEqual(out, [shown, shown, shown]);
 });
 
 async function main() {

@@ -16,7 +16,7 @@ use wasiverse_catalog::{
 };
 #[cfg(unix)]
 use {
-    crate::checked::{Stamp, remember, remembers},
+    crate::checked::{Stamp, refusals, remember, remembers},
     std::time::SystemTime,
 };
 
@@ -86,6 +86,12 @@ impl ArtifactStore {
         &self.manifest
     }
 
+    /// Whether the store's catalog is the one built in. It reads the built-in one to compare, so
+    /// it is for a download or a compile, not for each start.
+    pub fn has_built_in_catalog(&self) -> bool {
+        CatalogManifest::embedded().is_ok_and(|built_in| built_in == self.manifest)
+    }
+
     /// Resolve the local storage path for a program file, scoped by `<release_tag>/<local_path>`.
     pub fn local_path_for(&self, program: &ProgramEntry, file: &ArtifactFile) -> PathBuf {
         let tag = program
@@ -146,7 +152,8 @@ impl ArtifactStore {
     }
 
     /// Check one file of `program` as [`ArtifactStore::open_verified`] does, reading it whole only
-    /// when this process has not yet, or when it is not in the state that read left it in. On
+    /// when this process has not yet, when it is not in the state that read left it in, or when
+    /// any check has refused it since. On
     /// Windows every call reads it: the standard library gives no time of change there, and a
     /// program that can write a file can set its other times back.
     #[doc(hidden)]
@@ -178,15 +185,16 @@ impl ArtifactStore {
         let handle = open(&path)?;
         let before = Stamp::of(&handle);
         if before.is_some_and(|stamp| remembers(&path, &file.sha256, &stamp)) {
-            let checked = check_pin(program, file, path, file.sha256.clone())?;
-            return Ok((checked, handle));
+            return Ok((checked(program, file, path), handle));
         }
+        let seen = refusals(&path);
         let (checked, handle) = read_and_check(program, file, path, handle)?;
         // The file is remembered only in a state it was in both before and after the read.
         if let Some(stamp) = before.filter(|stamp| stamp.settled(now))
             && Stamp::of(&handle) == before
+            && let Some(seen) = seen
         {
-            remember(&checked.path, &file.sha256, stamp);
+            remember(&checked.path, &file.sha256, stamp, seen);
         }
         Ok((checked, handle))
     }
@@ -199,16 +207,10 @@ impl ArtifactStore {
         program: &ProgramEntry,
         file: &ArtifactFile,
     ) -> Result<Vec<u8>, Error> {
-        use std::io::Read;
         let path = self.local_path_for(program, file);
-        let f = File::open(&path)
-            .map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))?;
-        let mut bytes = Vec::new();
-        f.take(file.size_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|e| Error::Artifact(format!("cannot read '{}': {e}", path.display())))?;
+        let bytes = read_bytes(open(&path)?, &path, file.size_bytes)?;
         let actual = sha256_reader(&bytes[..], &file.asset_name)?;
-        check_pin(program, file, path, actual).map(|_| bytes)
+        check_read(&path, &file.sha256, &actual).map(|()| bytes)
     }
 
     /// The files of `program_name` a download would fetch now, and their bytes on the wire: those
@@ -336,7 +338,7 @@ impl ArtifactStore {
             }
             let dest = self.local_path_for(program, file);
             // A file another download put in place, or one left from before, is checked and used.
-            if let Ok(existing) = File::open(&dest)
+            if let Ok(existing) = open_named(&dest)
                 && let Ok(actual) = sha256_reader(existing, &file.asset_name)
                 && actual == file.sha256
             {
@@ -366,8 +368,34 @@ impl ArtifactStore {
     }
 }
 
+/// Open a path a caller named, or one below a folder a caller named. On Unix a terminal there does
+/// not become this process's own.
+pub(crate) fn open_named(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOCTTY);
+    options.read(true).open(path)
+}
+
 fn open(path: &Path) -> Result<File, Error> {
-    File::open(path).map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))
+    let shown = path.display();
+    open_named(path).map_err(|e| match is_out_of_files(&e) {
+        true => Error::Io(std::io::Error::other(format!(
+            "opening '{shown}' failed: this process has as many files open as it may"
+        ))),
+        false => Error::Artifact(format!("missing file '{shown}': {e}")),
+    })
+}
+
+/// Whether `e` says that this process, or the system, has as many files open as it may. It says
+/// nothing of the file, and passes once some are closed.
+fn is_out_of_files(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    const CODES: [i32; 2] = [libc::EMFILE, libc::ENFILE];
+    // ERROR_TOO_MANY_OPEN_FILES.
+    #[cfg(not(unix))]
+    const CODES: [i32; 1] = [4];
+    e.raw_os_error().is_some_and(|code| CODES.contains(&code))
 }
 
 /// Read the file `handle` is open on whole, check it against its pin, and give the handle back at
@@ -381,34 +409,94 @@ fn read_and_check(
     use std::io::{Seek, SeekFrom};
     WHOLE_READS.set(WHOLE_READS.get() + 1);
     let actual = sha256_reader(&mut handle, &file.asset_name)?;
-    let checked = check_pin(program, file, path, actual)?;
+    check_read(&path, &file.sha256, &actual)?;
     handle
         .seek(SeekFrom::Start(0))
-        .map_err(|e| Error::Artifact(format!("cannot read '{}': {e}", checked.path.display())))?;
-    Ok((checked, handle))
+        .map_err(|e| Error::Artifact(format!("cannot read '{}': {e}", path.display())))?;
+    Ok((checked(program, file, path), handle))
 }
 
-/// The checked file of `program` at `path`, when `actual` is the digest `file` pins.
-fn check_pin(
-    program: &ProgramEntry,
-    file: &ArtifactFile,
-    path: PathBuf,
-    actual: String,
-) -> Result<DownloadedFile, Error> {
-    if actual != file.sha256 {
-        return Err(Error::Artifact(format!(
-            "SHA-256 mismatch for '{}': expected {}, got {actual}",
-            path.display(),
-            file.sha256
-        )));
+/// The bytes of the file `handle` is open on, and at most one more than the `size` it is to have.
+fn read_bytes(handle: File, path: &Path, size: u64) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+    let most = size.saturating_add(1);
+    let there = handle.metadata().map_or(0, |meta| meta.len());
+    let mut bytes = Vec::with_capacity(most.min(there.saturating_add(1)) as usize);
+    handle
+        .take(most)
+        .read_to_end(&mut bytes)
+        .map_err(|e| Error::Artifact(format!("cannot read '{}': {e}", path.display())))?;
+    Ok(bytes)
+}
+
+/// The bytes of a file that a start has checked, read after it through a handle opened now, so
+/// that none is held open in between. They are checked against its pin again, unless this process
+/// remembers the file in the state it is in.
+#[doc(hidden)]
+pub fn read_again(checked: &DownloadedFile) -> Result<Vec<u8>, Error> {
+    let handle = open(&checked.path)?;
+    #[cfg(unix)]
+    let known =
+        Stamp::of(&handle).is_some_and(|now| remembers(&checked.path, &checked.sha256, &now));
+    #[cfg(not(unix))]
+    let known = false;
+    let bytes = read_bytes(handle, &checked.path, checked.size_bytes)?;
+    if !known {
+        WHOLE_READS.set(WHOLE_READS.get() + 1);
+        let actual = sha256_reader(&bytes[..], &checked.role)?;
+        check_read(&checked.path, &checked.sha256, &actual)?;
     }
-    Ok(DownloadedFile {
+    Ok(bytes)
+}
+
+/// What `read` makes of a file that a start has checked, or `None` unless this process remembers
+/// the file in the state it is in both before the read and after it. What it gives is then of
+/// the pinned bytes, and may outlive the start.
+#[doc(hidden)]
+pub fn read_as_checked<T>(
+    checked: &DownloadedFile,
+    read: impl FnOnce(&File) -> Option<T>,
+) -> Option<T> {
+    #[cfg(unix)]
+    {
+        let file = open(&checked.path).ok()?;
+        let same =
+            || Stamp::of(&file).is_some_and(|now| remembers(&checked.path, &checked.sha256, &now));
+        if !same() {
+            return None;
+        }
+        read(&file).filter(|_| same())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (checked, read);
+        None
+    }
+}
+
+/// Whether `actual`, the digest of the bytes just read from the file at `path`, is its `pin`. When
+/// it is not, no start goes by an earlier check of the file again.
+fn check_read(path: &Path, pin: &str, actual: &str) -> Result<(), Error> {
+    if actual == pin {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    crate::checked::refuse(path, pin);
+    Err(Error::Artifact(format!(
+        "SHA-256 mismatch for '{}': expected {pin}, got {actual}",
+        path.display(),
+    )))
+}
+
+/// The file of `program` at `path`, which matches the pin of `file`.
+fn checked(program: &ProgramEntry, file: &ArtifactFile, path: PathBuf) -> DownloadedFile {
+    DownloadedFile {
         program: program.name.clone(),
         role: file.role.clone(),
         path,
-        sha256: actual,
+        sha256: file.sha256.clone(),
         size_bytes: file.size_bytes,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -417,7 +505,7 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use {
-        crate::checked::{hold, hold_to_look},
+        crate::checked::{hold, hold_to_look, refuse},
         std::io::Write,
         std::os::unix::fs::MetadataExt,
         std::sync::{Mutex, MutexGuard},
@@ -509,6 +597,26 @@ mod tests {
         assert_eq!(toy.check_at(OLD), Ok(true));
         assert_eq!(toy.check_at(OLD), Ok(false));
         assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    /// A store may be named from the working folder, and a library is read later by its whole path,
+    /// since the caller may have moved by then. One file is remembered under both names.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_checked_by_a_relative_path_is_not_read_again_by_its_whole_one() {
+        let mut toy = Fixture::holding(PINNED);
+        let here = std::env::current_dir().unwrap();
+        let up = "../".repeat(here.components().count() - 1);
+        let root = Path::new(&up).join(toy.store.root().strip_prefix("/").unwrap());
+        assert!(root.is_relative());
+        toy.store = ArtifactStore::new(root, toy.store.manifest().clone());
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let (program, file) = toy.file();
+        let mut library = checked(program, file, toy.store.local_path_for(program, file));
+        library.path = std::path::absolute(&library.path).unwrap();
+        let before = whole_reads();
+        assert_eq!(read_again(&library).unwrap(), PINNED);
+        assert_eq!(whole_reads(), before);
     }
 
     /// The time of the last write can be set back, and the time of the last change cannot.
@@ -615,6 +723,97 @@ mod tests {
         let toy = Fixture::holding(PINNED);
         assert_eq!(toy.check_at(OLD), Ok(true));
         let _held = hold_to_look();
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    /// Give `toy` other bytes and have the table hold their state, as after a change that the
+    /// file system records in none of the file's times.
+    #[cfg(unix)]
+    fn changed_with_no_record(toy: &Fixture) {
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        fs::write(&toy.path, OTHER).unwrap();
+        let (_, file) = toy.file();
+        let seen = refusals(&toy.path).unwrap();
+        remember(&toy.path, &file.sha256, toy.stamp(), seen);
+        assert!(remembers(&toy.path, &file.sha256, &toy.stamp()));
+    }
+
+    /// A check that reads a file whole finds a change the file system does not record. The next
+    /// start then reads the file too, and does not go by what an earlier start saw.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_a_whole_check_refused_is_read_whole_by_the_next_start() {
+        let toy = Fixture::holding(PINNED);
+        changed_with_no_record(&toy);
+        let (program, file) = toy.file();
+        assert!(toy.store.open_verified(program, file).is_err());
+        refused(toy.check_at(OLD));
+        // The right bytes are back, and are read once and remembered again.
+        fs::write(&toy.path, PINNED).unwrap();
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    /// The bytes of a file read into memory are checked as a file read whole is.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_refused_as_its_bytes_are_taken_is_read_whole_by_the_next_start() {
+        let toy = Fixture::holding(PINNED);
+        changed_with_no_record(&toy);
+        let (program, file) = toy.file();
+        assert!(toy.store.read_verified(program, file).is_err());
+        refused(toy.check_at(OLD));
+    }
+
+    /// The table can be held as a file is refused, in a forked process for ever. The refusal
+    /// still counts, and then every file is read again once.
+    #[test]
+    #[cfg(unix)]
+    fn a_refusal_counts_while_the_table_is_held() {
+        let toy = Fixture::holding(PINNED);
+        changed_with_no_record(&toy);
+        let (program, file) = toy.file();
+        let held = hold_to_look();
+        assert!(toy.store.open_verified(program, file).is_err());
+        refused(toy.check_at(OLD));
+        drop(held);
+        refused(toy.check_at(OLD));
+    }
+
+    /// A library read after the start that checked it goes by that check while the file stays as
+    /// it was, and is checked again when it does not.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_read_again_after_its_check_is_checked_unless_it_is_remembered() {
+        let toy = Fixture::holding(PINNED);
+        let (program, file) = toy.file();
+        let (checked, _) = toy.store.open_verified(program, file).unwrap();
+        let read = || {
+            let before = whole_reads();
+            let bytes = read_again(&checked).map_err(|e| e.to_string())?;
+            assert_eq!(bytes, PINNED);
+            Ok(whole_reads() > before)
+        };
+        assert_eq!(read(), Ok(true));
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        assert_eq!(read(), Ok(false));
+        fs::write(toy.path.with_extension("new"), OTHER).unwrap();
+        fs::rename(toy.path.with_extension("new"), &toy.path).unwrap();
+        refused(read());
+        fs::remove_file(&toy.path).unwrap();
+        assert!(read().unwrap_err().contains("missing file "));
+    }
+
+    /// A start that began to read a file before a check refused it does not have it remembered.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_refused_while_a_start_reads_it_is_not_remembered() {
+        let toy = Fixture::holding(PINNED);
+        let (_, file) = toy.file();
+        let before = refusals(&toy.path).unwrap();
+        refuse(&toy.path, &file.sha256);
+        remember(&toy.path, &file.sha256, toy.stamp(), before);
+        assert_eq!(toy.check_at(OLD), Ok(true));
         assert_eq!(toy.check_at(OLD), Ok(false));
     }
 

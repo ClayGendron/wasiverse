@@ -1,6 +1,6 @@
 #!/bin/sh
 # Step 80: the Wizer snapshot (build/out/python-snapshot.wasm): the reactor with the interpreter
-# initialized and the stdlib's bootstrap imported, no package (PREIMPORT). One preopen,
+# initialized and the stdlib modules of PREIMPORT imported, no package. One preopen,
 # at /, holding the stdlib zip where the guest finds it: wasi-libc's preopen table is snapshotted,
 # and so are zipimport's offsets, so the snapshot runs only beside this exact zip.
 # The snapshot is made by the pinned wasmtime's own `wasmtime wizer`, which reads the

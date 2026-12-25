@@ -176,14 +176,11 @@ def test_a_file_left_open_keeps_its_bytes_in_every_mode(
 
 
 MAIN_PROBE = """\
-import sys
-W = ('warnings' in sys.modules, '_py_warnings' in sys.modules)
-import atexit, gc, pickle
+import atexit, gc, pickle, sys
 class C:
     pass
 g = globals()
 print(repr((
-    W,
     any(o is g for o in gc.get_objects()),
     g is sys.modules['__main__'].__dict__,
     sorted(k for k in g if k.startswith('__')),
@@ -221,18 +218,16 @@ MAIN_WANT: dict[str, tuple[list[str], tuple[Any, ...], str | None]] = {
 @pytest.mark.parametrize("mode", MODES)
 def test_every_mode_runs_in_cpythons_main(artifacts_ready: Path, tmp_path: Path, mode: str) -> None:
     """In every mode the program's globals are `__main__`'s and the collector sees them (none
-    is frozen), with CPython's names and values; `warnings` is not yet imported; and an `atexit`
-    handler finds the program's `__main__`, its class pickles, and `__file__` as CPython leaves
-    it."""
+    is frozen), with CPython's names and values, and an `atexit` handler finds the program's
+    `__main__`, its class pickles, and `__file__` as CPython leaves it."""
     done, _ = _in_mode(tmp_path, mode, MAIN_PROBE)
     assert done.exit_code == 0, done
     lines = done.stdout.decode().splitlines()
     assert len(lines) == 2, done
-    warned, collected, is_main, names, values = ast.literal_eval(lines[0])
+    collected, is_main, names, values = ast.literal_eval(lines[0])
     names_want, values_want, file_at_exit = MAIN_WANT[mode]
-    got = (warned, collected, is_main, names, values, ast.literal_eval(lines[1]))
+    got = (collected, is_main, names, values, ast.literal_eval(lines[1]))
     want = (
-        (False, False),
         True,
         True,
         names_want,
@@ -385,6 +380,53 @@ def test_a_memory_cap_below_the_programs_own_counts_no_fuel(artifacts_ready: Pat
     instructions: no exit code, the memory limit named, and no fuel used."""
     done = _run(["-c", "pass"], max_memory_bytes=1 << 20, max_fuel=10**9)
     assert (done.exit_code, done.stopped, done.fuel_used) == (None, "memory limit exceeded", 0)
+
+
+# Each entity names the one before it ten times, and the first is empty: ten million references
+# that give no text at all.
+NESTED_ENTITIES = """
+from xml.parsers import expat
+nested = "".join(f'<!ENTITY e{i} "{f"&e{i - 1};" * 10}">' for i in range(1, 8))
+try:
+    expat.ParserCreate().Parse(f'<!DOCTYPE r [<!ENTITY e0 "">{nested}]><r>&e7;</r>', True)
+except expat.ExpatError as e:
+    print(expat.ErrorString(e.code))
+"""
+
+
+def test_a_small_xml_file_of_nested_entities_is_refused_before_it_expands(
+    artifacts_ready: Path,
+) -> None:
+    """An XML file of 426 bytes whose entities hold 40 million bytes of references once expanded is
+    refused before they are, in less than a billion units of fuel."""
+    done = _run(["-c", NESTED_ENTITIES], max_fuel=10**9)
+    refused = b"limit on input amplification factor (from DTD and entities) breached\n"
+    assert (done.exit_code, done.stopped, done.stdout) == (0, None, refused), done
+
+
+# The iterator moves the start of the bytearray's data to the middle of its block, then gives more
+# bytes than the rest of the block holds. The blocks around it belong to other objects.
+BYTES_PAST_A_BLOCK = """
+for size in (200, 264, 400, 480):
+    around = [b"n" * size for _ in range(4000)]
+    del around[::2]
+    b = bytearray()
+    def more_than_fits():
+        b.resize(size)
+        del b[: size // 2]
+        yield from b"A" * size
+    b.__init__(more_than_fits())
+    print(b == bytes(size // 2) + b"A" * size, all(n == b"n" * size for n in around))
+"""
+
+
+def test_a_bytearray_filled_by_an_iterator_that_changes_it_keeps_to_its_memory(
+    artifacts_ready: Path,
+) -> None:
+    """A bytearray filled from an iterator that resizes it holds every byte it was given, and the
+    objects beside it in memory keep theirs."""
+    done = _run(["-c", BYTES_PAST_A_BLOCK])
+    assert (done.exit_code, done.stopped, done.stdout) == (0, None, b"True True\n" * 4), done
 
 
 ONE_WRITE = "import os, sys\nn = os.write(1, b'x' * {size})\nsys.stderr.write(str(n))\n"

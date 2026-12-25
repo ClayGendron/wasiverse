@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use common::{exit_wasm, private_dir, repo_root};
-use wasiverse::{Cache, Catalog, Error, RunOptions, Wasiverse, WasiverseOptions};
+use wasiverse::{
+    Cache, CancelHandle, Catalog, Error, RunOptions, StopReason, Wasiverse, WasiverseOptions,
+};
 use wasiverse_catalog::CatalogManifest;
 
 fn front_door(store: &Path) -> Wasiverse {
@@ -265,6 +267,33 @@ fn a_program_downloads_from_a_folder_of_the_releases_files() {
     let wv = door_of(other.path(), quiet_release_pins_only(release.path()));
     assert!(wv.download_from(&["quiet"], release.path()).is_err());
     assert!(wv.download_from(&[], release.path()).is_err());
+}
+
+/// Nothing stops a compile once it starts, so a run whose cancel is set before it starts compiles
+/// nothing.
+#[test]
+#[cfg(feature = "download")]
+fn a_run_cancelled_before_it_starts_compiles_nothing() {
+    let work = TempDir::new().unwrap();
+    let (release, cache) = (work.path().join("release"), work.path().join("cache"));
+    private_dir(&cache);
+    let mut o = common::options(&work.path().join("store"));
+    o.catalog = Some(quiet_release(&release));
+    o.cache = Cache::Folder(cache.clone());
+    let wv = Wasiverse::with_options(o).unwrap();
+    wv.download_from(&["quiet"], &release).unwrap();
+    let run = |cancel: CancelHandle| {
+        let mut opts = RunOptions::default();
+        opts.cancel = Some(cancel);
+        let done = wv.run("quiet", &[], opts).unwrap();
+        let kept = std::fs::read_dir(&cache).unwrap().count();
+        (done.stopped, done.exit_code, kept > 0)
+    };
+    let cancelled = CancelHandle::new();
+    cancelled.cancel();
+    let stopped = Some(StopReason::Cancelled);
+    assert_eq!(run(cancelled), (stopped, None, false));
+    assert_eq!(run(CancelHandle::new()), (None, Some(7), true));
 }
 
 /// A download that cannot fetch its file, or cannot put it where it goes, fails as a download:

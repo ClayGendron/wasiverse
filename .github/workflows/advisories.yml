@@ -1,0 +1,29 @@
+name: advisories
+
+# Looks each night for published faults in the crates and packages wasiverse is built from. It
+# reads dev, where a fix lands first. A fault that does not reach a user is accepted, with its
+# reason, in release/accepted_advisories.txt.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * *"
+
+permissions: {}
+
+jobs:
+  look:
+    name: Look for published faults
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: uv run --no-project python -I release/advisories.py

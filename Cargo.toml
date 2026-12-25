@@ -17,40 +17,44 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Clay Gendron"]
 repository = "https://github.com/ClayGendron/wasiverse"
 homepage = "https://claygendron.github.io/wasiverse/"
 # The highest rust-version in the published crates' dependency graph (Wasmtime's).
-rust-version = "1.97.0"
+rust-version = "1.98.0"
 
 [workspace.dependencies]
 # The crates the workspace publishes. The four under `wasiverse` are its parts and may change in any
 # release, so each crate names another at exactly the workspace's version, never a range. The file
 # types `wasiverse` re-exports from its WASI layer are its own API and change only as it does.
-wasiverse = { version = "=0.1.1", path = "crates/wasiverse", default-features = false }
-wasiverse-catalog = { version = "=0.1.1", path = "crates/wasiverse-catalog" }
-wasiverse-store = { version = "=0.1.1", path = "crates/wasiverse-store", default-features = false }
-wasiverse-wasi-p1 = { version = "=0.1.1", path = "crates/wasiverse-wasi-p1" }
-wasiverse-core = { version = "=0.1.1", path = "crates/wasiverse-core", default-features = false }
+wasiverse = { version = "=0.1.2", path = "crates/wasiverse", default-features = false }
+wasiverse-catalog = { version = "=0.1.2", path = "crates/wasiverse-catalog" }
+wasiverse-store = { version = "=0.1.2", path = "crates/wasiverse-store", default-features = false }
+wasiverse-wasi-p1 = { version = "=0.1.2", path = "crates/wasiverse-wasi-p1" }
+wasiverse-core = { version = "=0.1.2", path = "crates/wasiverse-core", default-features = false }
 # The one place Wasmtime's version is written. Each crate adds the features it needs. The second
 # line is a part of Wasmtime, always at its version, and is read for that version alone.
-wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "async"] }
-wasmtime-environ = { version = "51.0.2", default-features = false }
-pyo3 = { version = "0.24", features = ["abi3-py311"] }
+wasmtime = { version = "52.0.1", default-features = false, features = ["std", "runtime", "async"] }
+wasmtime-environ = { version = "52.0.1", default-features = false }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.8"
-sha2 = "0.10"
+# From 0.11 it looks for the SHA-256 instructions of an aarch64 processor at run time on Linux and
+# macOS, as it always has on x86-64. Before that it used them only through a feature that builds C.
+sha2 = "0.11"
 blake3 = "1"
+rayon-core = "1"
 chacha20 = "0.9"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 cap-std = "3"
 cap-primitives = "3"
+rustix = { version = "1", features = ["fs"] }
 getrandom = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 zstd = "0.13"
@@ -58,6 +62,12 @@ libc = "0.2"
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization"] }
 wat = "1"
 tempfile = "3"
+
+# A worker can end between a look at whether it lives and the answer to its run. Node then refuses
+# the answer, which is right, and napi's own debug checks take that refusal for a fault and end the
+# process from a thread that cannot unwind. A release build has none of those checks.
+[profile.dev.package.napi]
+debug-assertions = false
 
 [profile.release]
 opt-level = 3

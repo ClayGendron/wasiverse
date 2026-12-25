@@ -7,8 +7,10 @@ use crate::door::{DoorHostAccess, DoorState};
 use crate::ending::{Ending, FileAction};
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
+use crate::first_writes::{KnownStart, Looks, StartOf};
 use crate::grants::ActiveGrantGuard;
-use crate::limiter::WasiverseLimiter;
+use crate::limiter::{Refused, WasiverseLimiter};
+use crate::snapshot_memory::{SnapshotMemory, pools};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -49,6 +51,10 @@ pub struct CancelHandle {
     /// The caller gave up the event it held and will answer no more. It is never cleared: the
     /// run, or the session, ends with it.
     given_up: Arc<AtomicBool>,
+    /// How many events the caller gave up with no answer.
+    unanswered: Arc<AtomicU64>,
+    /// The time ran out on the caller's own code, as it answered an event.
+    timed_out: Arc<AtomicBool>,
     engine: Arc<Engine>,
 }
 
@@ -59,6 +65,8 @@ impl CancelHandle {
             closing: Arc::new(AtomicBool::new(false)),
             leaving: Arc::new(AtomicBool::new(false)),
             given_up: Arc::new(AtomicBool::new(false)),
+            unanswered: Arc::new(AtomicU64::new(0)),
+            timed_out: Arc::new(AtomicBool::new(false)),
             engine,
         }
     }
@@ -82,10 +90,22 @@ impl CancelHandle {
 
     /// Stop the program for a caller that gives up the event it holds and will answer no more.
     /// From here the open files go by [`Ending::Stopped`]: each still open is closed with no
-    /// commit, and a close the caller was inside is sent again, to commit nothing.
-    pub fn give_up(&self) {
+    /// commit, and a close the caller was inside is sent again, to commit nothing. `unanswered`
+    /// says that an event waited for the caller's answer.
+    pub fn give_up(&self, unanswered: bool) {
+        if unanswered {
+            self.unanswered.fetch_add(1, Ordering::Release);
+        }
         self.given_up.store(true, Ordering::Release);
         self.cancel();
+    }
+
+    /// Stop the program as its time limit does. A caller that waits for its own code stops the
+    /// wait a little before the limit, so that its answer is in time, and the program must not
+    /// go on for what is left.
+    pub fn time_out(&self) {
+        self.timed_out.store(true, Ordering::Release);
+        self.engine.increment_epoch();
     }
 
     /// Stop the program for a close of its session.
@@ -111,6 +131,7 @@ impl CancelHandle {
         self.cancelled.store(false, Ordering::Release);
         self.closing.store(false, Ordering::Release);
         self.leaving.store(false, Ordering::Release);
+        self.timed_out.store(false, Ordering::Release);
     }
 }
 
@@ -232,6 +253,24 @@ pub struct RunOutput {
     pub file_record: FileRecord,
 }
 
+impl RunOutput {
+    /// The output of a run that was cancelled before it started.
+    pub fn cancelled_before_it_started() -> Self {
+        Self {
+            termination: Termination::Cancelled,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            stdout_dropped_bytes: 0,
+            stderr_dropped_bytes: 0,
+            fuel_used: None,
+            peak_memory_bytes: 0,
+            file_record: FileRecord::default(),
+        }
+    }
+}
+
 /// Value returned by each `StepMachine::step` call.
 #[derive(Debug)]
 pub enum Step {
@@ -296,13 +335,18 @@ pub struct StoreState {
     closing: Arc<AtomicBool>,
     /// The cancel is for a caller that leaves, as [`CancelHandle`] keeps it.
     leaving: Arc<AtomicBool>,
+    /// The time ran out on the caller's code, as [`CancelHandle`] keeps it.
+    timed_out: Arc<AtomicBool>,
     pub(crate) ticker: EpochTicker,
     pub(crate) deadline_tick: Option<u64>,
     pub(crate) deadline_instant: Option<Instant>,
     pub(crate) fuel_budget: Arc<AtomicU64>,
     pub(crate) fuel_remaining: Arc<AtomicU64>,
+    /// The looks at the pages this run, or this session's turns, write.
+    looks: Looks,
     /// The caller gave up the event it held for the turn under way, shared with the session.
     pub(crate) abandoned: Arc<AtomicBool>,
+    unanswered: Arc<AtomicU64>,
 }
 
 impl StoreState {
@@ -324,18 +368,27 @@ impl StoreState {
             cancelled: Arc::clone(&cancel.cancelled),
             closing: Arc::clone(&cancel.closing),
             leaving: Arc::clone(&cancel.leaving),
+            timed_out: Arc::clone(&cancel.timed_out),
             ticker,
             deadline_tick: None,
             deadline_instant: None,
             fuel_budget: Arc::new(AtomicU64::new(0)),
             fuel_remaining: Arc::new(AtomicU64::new(0)),
+            looks: Looks::default(),
             abandoned: Arc::clone(&cancel.given_up),
+            unanswered: Arc::clone(&cancel.unanswered),
         }
     }
 
     /// Whether the caller gave up the event it held for the turn under way.
     pub(crate) fn event_given_up(&self) -> bool {
         self.abandoned.load(Ordering::Acquire)
+    }
+
+    /// How often the caller has given up what it was asked: by the give-up that ends the turn,
+    /// and by each event it left with no answer.
+    fn times_given_up(&self) -> u64 {
+        u64::from(self.event_given_up()) + self.unanswered.load(Ordering::Acquire)
     }
 
     /// The ending the program's open files go by now: `ending`, until the caller gives up the
@@ -349,6 +402,36 @@ impl StoreState {
             Ending::Stopped
         } else {
             ending
+        }
+    }
+
+    /// Whether a file on a mount the caller serves is still handed over by `ending`. It is not
+    /// once [`Self::files_go_by`] says so, nor once the time is out: a mount that answers slowly
+    /// holds the hand-over up, so the time limit bounds that as it bounds the program.
+    fn hands_over(&self, ending: Ending) -> bool {
+        self.files_go_by(ending) == ending && !self.out_of_time()
+    }
+
+    /// Whether the time the program was given, for its run, its turn, or its shutdown, is out.
+    pub(crate) fn out_of_time(&self) -> bool {
+        self.timed_out.load(Ordering::Acquire)
+            || self
+                .deadline_tick
+                .is_some_and(|target| self.ticker.current_tick() >= target)
+            || self.deadline_instant.is_some_and(|at| Instant::now() >= at)
+    }
+
+    /// The stop that a program which ended itself ends by all the same, because it came during
+    /// the hand-over of its files: the caller's cancel, or the time limit when it cut the
+    /// hand-over short, as `cut` says. A caller that left ends the turn in its own way.
+    pub(crate) fn stop_in_hand_over(&self, ending: Ending, cut: bool) -> Option<Termination> {
+        if ending == Ending::Stopped {
+            None
+        } else if self.cancel_ends_it() {
+            Some(Termination::Cancelled)
+        } else {
+            (cut && self.files_go_by(ending) == ending && self.out_of_time())
+                .then_some(Termination::Deadline)
         }
     }
 
@@ -447,21 +530,14 @@ impl WasiHostAccess for StoreState {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(wasmtime::Error::new(EpochStop::Cancelled));
         }
-        if let Some(target) = self.deadline_tick
-            && self.ticker.current_tick() >= target
-        {
-            return Err(wasmtime::Error::new(EpochStop::Deadline));
-        }
-        if let Some(at) = self.deadline_instant
-            && Instant::now() >= at
-        {
+        if self.out_of_time() {
             return Err(wasmtime::Error::new(EpochStop::Deadline));
         }
         Ok(())
     }
 
-    fn event_given_up(&self) -> bool {
-        StoreState::event_given_up(self)
+    fn times_given_up(&self) -> u64 {
+        StoreState::times_given_up(self)
     }
 }
 
@@ -553,6 +629,11 @@ pub(crate) fn arm_store_epoch(store: &mut Store<StoreState>, deadline: Option<Du
         WasiHostAccess::check_interrupted(store.data())?;
         Ok(UpdateDeadline::Continue(1))
     });
+    // A cancel before now moved the clock before the deadline was set by it, so the first look at
+    // the clock is made to call back. One from now on moves the clock past the deadline.
+    if store.data().cancelled.load(Ordering::Acquire) {
+        store.set_epoch_deadline(0);
+    }
 }
 
 /// Configure store fuel and `fuel_async_yield_interval` cleanly for guest execution.
@@ -579,34 +660,83 @@ pub(crate) fn arm_guest_fuel(
 }
 
 /// Count a new instance's memory, and restore the starting image over it when there is one. The
-/// image is let go of here, so a program that runs on keeps no snapshot its caller dropped.
+/// image is let go of here, so a program that runs on keeps no snapshot its caller dropped. Then
+/// the pages such a start writes first are copied ahead: those of the image, or with none those
+/// `known` says of the program's own memory.
 pub(crate) fn start_memory(
     store: &mut Store<StoreState>,
     instance: &Instance,
-    image: Option<Arc<Vec<u8>>>,
+    image: Option<Arc<SnapshotMemory>>,
+    start_of: StartOf,
     memory_limit: Option<usize>,
+    known: KnownStart,
 ) -> Result<(), CoreError> {
-    if let Some(mem) = instance.get_memory(&mut *store, "memory") {
+    let memory = instance.get_memory(&mut *store, "memory");
+    if let Some(mem) = memory {
         let size = mem.data_size(&*store);
         store.data_mut().limiter.record_initial_memory(size);
     }
+    let mut writes = known.writes;
     if let Some(image) = image {
-        restore_memory_image(store, instance, &image, memory_limit)?;
+        let shared = restore_memory_image(store, instance, &image, memory_limit, known.starts_as)?;
+        writes = shared.then(|| image.writes());
         crate::process::process()
             .stats
             .snapshot_starts
             .fetch_add(1, Ordering::Relaxed);
     }
+    if let (Some(memory), Some(writes)) = (memory, writes)
+        && !pools(store.engine())
+    {
+        let looks = Looks::before_a_start(writes, start_of, memory.data_mut(&mut *store));
+        store.data_mut().looks = looks;
+    }
     Ok(())
 }
 
-/// Restore a validated page-aligned linear memory image into `instance` on the setup budget.
+/// Do `what` with the looks at the memory of `instance`, and with that memory.
+fn with_looks(
+    store: &mut Store<StoreState>,
+    instance: &Instance,
+    what: impl FnOnce(&mut Looks, &mut [u8]),
+) {
+    if let Some(memory) = instance.get_memory(&mut *store, "memory") {
+        let (memory, state) = memory.data_and_store_mut(store);
+        what(&mut state.looks, memory);
+    }
+}
+
+/// A session's turn is about to begin.
+pub(crate) fn before_a_turn(store: &mut Store<StoreState>, instance: &Instance) {
+    if store.data_mut().looks.is_due_before_a_turn() {
+        with_looks(store, instance, Looks::before_a_turn);
+    }
+}
+
+/// Look at the memory a run, or a session's turn, leaves, if it is one to look at.
+pub(crate) fn after_a_turn(store: &mut Store<StoreState>, instance: &Instance) {
+    if store.data_mut().looks.is_due_after_a_turn() {
+        with_looks(store, instance, |looks, memory| looks.after_a_turn(memory));
+    }
+}
+
+/// Look at the memory a session's turns leave as it ends, if it is one to look at, and count
+/// whether it had more than one.
+pub(crate) fn after_the_last_turn(store: &mut Store<StoreState>, instance: &Instance) {
+    if store.data().looks.is_due_at_the_end() {
+        with_looks(store, instance, |looks, memory| looks.at_the_end(memory));
+    }
+}
+
+/// Restore a validated page-aligned linear memory image into `instance` on the setup budget. The
+/// answer is whether the instance shares the image's pages until it writes them.
 fn restore_memory_image(
     store: &mut Store<StoreState>,
     instance: &Instance,
-    image: &[u8],
+    image: &SnapshotMemory,
     memory_limit: Option<usize>,
-) -> Result<(), CoreError> {
+    starts_as: Option<u64>,
+) -> Result<bool, CoreError> {
     if !image.len().is_multiple_of(65536) {
         return Err(CoreError::SnapshotMismatch(format!(
             "snapshot memory size {} is not a multiple of 64 KiB pages",
@@ -631,30 +761,32 @@ fn restore_memory_image(
             CoreError::SnapshotMismatch(format!("failed growing memory for snapshot: {e:#}"))
         })?;
     }
-    let data = memory.data_mut(&mut *store);
-    let data_len = data.len();
+    let data_len = memory.data_size(&*store);
     if data_len < image.len() {
         return Err(CoreError::SnapshotMismatch(
             "program memory smaller than the snapshot after grow".to_string(),
         ));
     }
-    data[..image.len()].copy_from_slice(image);
-    if data_len > image.len() {
-        data[image.len()..].fill(0);
-    }
+    let shared = image.put_under(store, memory, current_bytes, starts_as)?;
+    memory.data_mut(&mut *store)[image.len()..].fill(0);
     store.data_mut().limiter.record_initial_memory(data_len);
-    Ok(())
+    Ok(shared)
 }
 
 /// Do with the files the program left open what `ending` does with them, by the one rule in
 /// [`Ending::files`].
 /// A caller that gives up the turn's event as the files are handed over changes the rule for
-/// each file not yet handed over, so each loop reads it again for every file.
-pub(crate) async fn end_open_files(store: &mut Store<StoreState>, ending: Ending) {
+/// each file not yet handed over, and so does the time limit, so each loop reads it again for
+/// every file. The answer is whether the hand-over was cut short: a file whose writes `ending`
+/// would have handed over was not.
+pub(crate) async fn end_open_files(store: &mut Store<StoreState>, ending: Ending) -> bool {
     match store.data().files_go_by(ending).files() {
         FileAction::Commit | FileAction::Discard => finish_open_handles(store, ending).await,
         FileAction::Sync => flush_dirty_host_handles(store, ending).await,
-        FileAction::Leave => leave_open_files(store, ending),
+        FileAction::Leave => {
+            leave_open_files(store, ending);
+            false
+        }
     }
 }
 
@@ -666,29 +798,39 @@ pub(crate) fn leave_open_files(store: &mut Store<StoreState>, ending: Ending) {
 }
 
 /// Flush or discard all open descriptors in ascending descriptor order, as `ending` says for
-/// each, then close each folder handle a preopen on a served mount opened for the program.
-async fn finish_open_handles(store: &mut Store<StoreState>, ending: Ending) {
+/// each, then close each folder handle a preopen on a served mount opened for the program. The
+/// answer is [`end_open_files`]'s.
+async fn finish_open_handles(store: &mut Store<StoreState>, ending: Ending) -> bool {
+    let keeps = ending.files() == FileAction::Commit;
+    let mut cut = false;
     let handles = store.data().wasi.open_handles_in_fd_order();
     for info in handles {
-        let commit = store.data().files_go_by(ending).files() == FileAction::Commit;
         if info.is_inline {
+            // The engine closes its own file at once, so the time limit has nothing to bound.
+            let commit = keeps && store.data().files_go_by(ending) == ending;
             store
                 .data_mut()
                 .wasi
                 .close_inline_fd_at_exit(info.fd, commit);
-        } else {
-            if !commit {
-                store.data_mut().wasi.record_stopped_writes(info.fd);
-            }
-            if let HostReply::Fs {
-                result: Err(err), ..
-            } = close_on_host(store.data(), info.mount_id, info.handle, commit).await
-                && commit
-            {
-                store.data_mut().wasi.record_exit_close(info.fd, &err);
-            }
-            store.data_mut().wasi.remove_fd_after_host_close(info.fd);
+            continue;
         }
+        let commit = keeps && store.data().hands_over(ending);
+        let writable = store.data().wasi.is_open_to_write(info.fd);
+        if !commit {
+            store.data_mut().wasi.record_stopped_writes(info.fd);
+        }
+        let reply = close_on_host(store.data(), info.mount_id, info.handle, commit).await;
+        let mut kept = commit;
+        if commit
+            && let HostReply::Fs {
+                result: Err(err), ..
+            } = reply
+        {
+            store.data_mut().wasi.record_exit_close(info.fd, &err);
+            kept = store.data().hands_over(ending);
+        }
+        cut |= keeps && writable && !kept;
+        store.data_mut().wasi.remove_fd_after_host_close(info.fd);
     }
     // A folder's handle holds no writes, so it is closed without committing any, as a program's
     // own close of the preopen does. It has left the table, so no ending closes it again.
@@ -696,19 +838,27 @@ async fn finish_open_handles(store: &mut Store<StoreState>, ending: Ending) {
     for (mount_id, handle) in preopens {
         let _ = close_on_host(store.data(), mount_id, handle, false).await;
     }
+    cut
 }
 
 /// Close `handle` on its mount, keeping its writes when `commit` says so, and give the answer.
 /// A caller that gives up the turn's event while this close waits on it never lets the close
-/// reach the mount, so the handle is closed again, keeping nothing, and the mount can let go of
-/// it. That second answer changes nothing.
+/// reach the mount, so the handle is closed again, keeping nothing, until such a close gets an
+/// answer, and the mount can let go of it. Those answers change nothing. A close the caller had
+/// answered before it gave up reached the mount, and is not made twice.
 async fn close_on_host(state: &StoreState, mount_id: u32, handle: u64, commit: bool) -> HostReply {
-    let given_up_before = state.event_given_up();
-    let req = HostRequest::Fs(FsRequest::close(mount_id, handle, commit));
-    let reply = state.yield_raw(req).await;
-    if !given_up_before && state.event_given_up() {
-        let again = HostRequest::Fs(FsRequest::close(mount_id, handle, false));
-        let _ = state.yield_raw(again).await;
+    let close = async |commit: bool| {
+        let before = state.times_given_up();
+        let req = HostRequest::Fs(FsRequest::close(mount_id, handle, commit));
+        let reply = state.yield_raw(req).await;
+        let given_up = state.times_given_up() != before
+            && matches!(&reply, HostReply::Fs { result: Err(e), .. }
+                if !e.is_fault && e.errno == wasiverse_wasi_p1::Errno::Canceled);
+        (reply, given_up)
+    };
+    let (reply, mut given_up) = close(commit).await;
+    while given_up {
+        (_, given_up) = close(false).await;
     }
     reply
 }
@@ -716,12 +866,13 @@ async fn close_on_host(state: &StoreState, mount_id: u32, handle: u64, commit: b
 /// Flush dirty open writable host-mount handles at the end of a clean session turn while keeping
 /// descriptors open across turns. Respects `max_file_calls`, recording a `limit` refusal and
 /// leaving the descriptor dirty for the next turn when the per-turn file-call budget is exhausted.
-/// A file `ending` no longer syncs is left open, for the session's end to close.
-async fn flush_dirty_host_handles(store: &mut Store<StoreState>, ending: Ending) {
+/// A file `ending` no longer syncs is left open, for the session's end to close. The answer is
+/// [`end_open_files`]'s.
+async fn flush_dirty_host_handles(store: &mut Store<StoreState>, ending: Ending) -> bool {
     let dirty = store.data().wasi.dirty_host_handles();
     for (fd, mount_id, handle, _, _) in dirty {
-        if store.data().files_go_by(ending).files() != FileAction::Sync {
-            break;
+        if !store.data().hands_over(ending) {
+            return true;
         }
         if !store.data_mut().wasi.try_charge_file_call("sync") {
             store.data_mut().wasi.record_turn_end_limit(fd);
@@ -734,17 +885,27 @@ async fn flush_dirty_host_handles(store: &mut Store<StoreState>, ending: Ending)
             HostReply::Fs {
                 result: Err(err), ..
             } => {
-                store.data_mut().wasi.record_turn_end_sync(fd, &err);
+                // A stop that came as the mount failed closes the file next, and that close
+                // names the lost writes, so they are not named here too.
+                let stopped = !store.data().hands_over(ending);
+                store
+                    .data_mut()
+                    .wasi
+                    .record_turn_end_sync(fd, &err, stopped);
+                if stopped {
+                    return true;
+                }
             }
             _ => {}
         }
     }
+    false
 }
 
 /// Classify a Wasmtime execution error into a `Termination` and optional `fuel_used`.
 pub(crate) fn classify_error(
     err: &wasmtime::Error,
-    memory_limit_hit: bool,
+    refused: Refused,
     fuel_used: u64,
 ) -> (Termination, Option<u64>) {
     if let Some(exit) = err.downcast_ref::<WasiExit>() {
@@ -765,9 +926,14 @@ pub(crate) fn classify_error(
             Trap::OutOfFuel => Termination::OutOfFuel,
             Trap::Interrupt => return (Termination::Deadline, None),
             Trap::StackOverflow => Termination::Trap("stack overflow".to_string()),
-            Trap::MemoryOutOfBounds => Termination::Trap("out of bounds memory access".to_string()),
             Trap::IntegerDivisionByZero => Termination::Trap("integer divide by zero".to_string()),
-            _ if memory_limit_hit => Termination::MemoryLimitExceeded,
+            // One that reaches outside its memory was, most likely, refused that memory. But one
+            // that was granted more since, or that its own maximum refused, has another fault, and
+            // a higher limit would not help it.
+            Trap::MemoryOutOfBounds if !refused.last => {
+                Termination::Trap("out of bounds memory access".to_string())
+            }
+            _ if refused.any => Termination::MemoryLimitExceeded,
             Trap::UnreachableCodeReached => {
                 Termination::Trap("wasm `unreachable` instruction executed".to_string())
             }
@@ -782,7 +948,7 @@ pub(crate) fn classify_error(
     if full.contains("thrown Wasm exception") {
         return (Termination::UncaughtException, Some(fuel_used));
     }
-    if memory_limit_hit
+    if refused.any
         || full.contains("failed to grow memory")
         || full.contains("memory minimum size")
         || full.contains("cannot allocate memory")
@@ -793,8 +959,23 @@ pub(crate) fn classify_error(
     (Termination::Trap(first), Some(fuel_used))
 }
 
+/// The error of an instance that could not be made for want of something the process has only so
+/// many of, which is no fault of the program's: a place in the pool, or an open file.
+pub(crate) fn has_no_room(err: &wasmtime::Error) -> Option<CoreError> {
+    let is_out_of_files = |cause: &(dyn std::error::Error + 'static)| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(crate::platform::is_out_of_files)
+    };
+    if err.chain().any(is_out_of_files) {
+        let what = "the program's memory could not be made";
+        return Some(CoreError::Io(crate::platform::out_of_files(what)));
+    }
+    is_pool_exhausted_error(err).then_some(CoreError::PoolExhausted)
+}
+
 /// Check whether an instantiation error reflects pooling allocator exhaustion.
-pub(crate) fn is_pool_exhausted_error(err: &wasmtime::Error) -> bool {
+fn is_pool_exhausted_error(err: &wasmtime::Error) -> bool {
     #[cfg(feature = "pooling")]
     if err
         .downcast_ref::<wasmtime::PoolConcurrencyLimitError>()
@@ -871,7 +1052,7 @@ impl StepMachine {
         ticker: EpochTicker,
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
-        is_start_free: bool,
+        known: KnownStart,
         mut config: RunConfig,
     ) -> Result<Self, CoreError> {
         crate::cwd::apply_cwd(config.cwd.as_deref(), &mut config.env, &config.mounts)?;
@@ -929,7 +1110,7 @@ impl StepMachine {
             // identical across CoW (Linux) and non-CoW (macOS/Windows) platforms. Any module with
             // a `start` section (or unknown provenance, fail-closed) pays directly from guest fuel
             // and yields every `fuel_slice` instructions during instantiation.
-            let pre_budget = if is_start_free {
+            let pre_budget = if known.is_start_free {
                 store
                     .set_fuel(SETUP_FUEL_BUDGET)
                     .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
@@ -940,8 +1121,8 @@ impl StepMachine {
             let instance = match pre.instantiate_async(&mut store).await {
                 Ok(inst) => inst,
                 Err(e) => {
-                    if is_pool_exhausted_error(&e) {
-                        return Err(CoreError::PoolExhausted);
+                    if let Some(refused) = has_no_room(&e) {
+                        return Err(refused);
                     }
                     let used = if let Some(b) = pre_budget {
                         let rem = store.get_fuel().unwrap_or(0);
@@ -950,13 +1131,20 @@ impl StepMachine {
                     } else {
                         0
                     };
-                    let mem_hit = store.data().limiter.memory_limit_hit();
-                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let growth = store.data().limiter.refused();
+                    let (term, fuel_opt) = classify_error(&e, growth, used);
                     end_open_files(&mut store, Ending::Stopped).await;
                     return Ok(run_output(&mut store, term, fuel_opt));
                 }
             };
-            start_memory(&mut store, &instance, snapshot_image, max_memory_bytes)?;
+            start_memory(
+                &mut store,
+                &instance,
+                snapshot_image,
+                StartOf::Run,
+                max_memory_bytes,
+                known,
+            )?;
 
             let budget = match pre_budget {
                 Some(b) => b,
@@ -990,6 +1178,8 @@ impl StepMachine {
                     .ok_or_else(|| CoreError::MissingExport(name.clone()))?,
             };
 
+            after_a_turn(&mut store, &instance);
+
             let rem = store.get_fuel().unwrap_or(0);
             store.data().fuel_remaining.store(rem, Ordering::Release);
             let used = budget.saturating_sub(rem);
@@ -1001,26 +1191,27 @@ impl StepMachine {
                         end_open_files(&mut store, Ending::Stopped).await;
                         return Err(err.downcast::<CoreError>().unwrap());
                     }
-                    let mem_hit = store.data().limiter.memory_limit_hit();
-                    classify_error(&err, mem_hit, used)
+                    let growth = store.data().limiter.refused();
+                    classify_error(&err, growth, used)
                 }
             };
             let ending = match termination {
                 Termination::Exited(_) => Ending::Exited,
                 _ => Ending::Stopped,
             };
-            end_open_files(&mut store, ending).await;
+            let cut = end_open_files(&mut store, ending).await;
             // A cancel that came after the program exited, during the hand-over of its open
-            // files or before the result is made, cut the hand-over short. The run is stopped
-            // `cancelled`, as one cancelled while its program ran: what the caller answered
-            // stays answered, and each file still open is closed with no commit.
-            let (termination, reported_fuel) =
-                if ending != Ending::Stopped && store.data().cancel_ends_it() {
+            // files or before the result is made, cut the hand-over short, and so did a time
+            // limit that left a file not handed over. The run is stopped `cancelled` or
+            // `timeout`, as one stopped while its program ran: what the caller answered stays
+            // answered, and each file still open is closed with no commit.
+            let (termination, reported_fuel) = match store.data().stop_in_hand_over(ending, cut) {
+                Some(stop) => {
                     end_open_files(&mut store, Ending::Stopped).await;
-                    (Termination::Cancelled, None)
-                } else {
-                    (termination, reported_fuel)
-                };
+                    (stop, None)
+                }
+                None => (termination, reported_fuel),
+            };
 
             Ok(run_output(&mut store, termination, reported_fuel))
         });

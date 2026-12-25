@@ -37,8 +37,10 @@
 # seaborn's package from its sdist, which holds the licences of the code it vendors,
 # staged beside tier A's, its METADATA its PKG-INFO; reportlab's wheel, without its fonts (their
 # licences are not approved, and reportlab cannot read them from a zip) and, until a
-# later change ships it with Tyler C. Sarna's acknowledgement, without its barcode folder,
-# both by the same --drop; and one empty stand-in packed twice at the zip's top, as
+# later change ships it with Tyler C. Sarna's acknowledgement, without its barcode folder, and
+# without its fontfinder.py, which loads a pickle from the temporary folder and which reportlab
+# removed from its source though the wheel still holds it, each by the same --drop; and one empty
+# stand-in packed twice at the zip's top, as
 # reportlab_mods.py and reportlab_settings.py, which reportlab imports before it would run
 # ~/.reportlab_mods or ~/.reportlab_settings from the home folder as code, so it runs neither.
 # statsmodels: its package as step 59 staged it from the
@@ -53,11 +55,13 @@
 # METADATA their PKG-INFO; and docx/templates/default-docx-template left out, the unpacked source
 # of default.docx, which no module reads.
 # pdfplumber: its pure wheel; pdfminer.six, which it reads PDF files with, from
-# its sdist with its carried patch, which imports cryptography only where AES runs, without its
-# cmap folder (the predefined CJK character maps, read by path; a font that names one and has no
-# ToUnicode table reads as `(cid:N)`); xarray from its sdist, whose licences folder holds the
-# notices of the code it adapts, with its entry_points.txt, as networkx's. Both sdists' METADATA
-# their PKG-INFO.
+# its sdist with its carried patches: one imports cryptography only where AES runs, three are
+# fixes for crafted PDFs that no release has yet (a reference to itself, an image's name that leaves
+# its folder, and slow ASCII85 and LZW data), and one keeps the second of those from asking the disk
+# about each name many times. It goes in without its cmap folder (the predefined CJK
+# character maps, read by path; a font that names one and has no ToUnicode table reads as
+# `(cid:N)`); xarray from its sdist, whose licences folder holds the notices of the code it adapts,
+# with its entry_points.txt, as networkx's. Both sdists' METADATA their PKG-INFO.
 # drawsvg: its pure wheel, whole: its raster, video and colour helpers and its widgets folder stay,
 # so each names the package it lacks (CairoSVG, imageio, pwkit, ipywidgets) as it does natively.
 # cairocffi and CairoSVG, from their sdists (cairocffi's as step 56 unpacked it), staged as
@@ -251,7 +255,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned et_xmlfile-2.0.0-py3-none-any.whl)" \
   --wheel "$(pinned xlsxwriter-3.2.9-py3-none-any.whl)" \
   --wheel "$(pinned xlrd-2.0.2-py2.py3-none-any.whl)" \
-  --wheel "$(pinned pypdf-6.21.4-py3-none-any.whl)" \
+  --wheel "$(pinned pypdf-7.4.2-py3-none-any.whl)" \
   --wheel "$(pinned defusedxml-0.7.1-py2.py3-none-any.whl)" \
   --wheel "$(pinned beautifulsoup4-4.15.0-py3-none-any.whl)" \
   --wheel "$(pinned soupsieve-4.1.1-py3-none-any.whl)" \
@@ -281,7 +285,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned cloudpickle-3.1.2-py3-none-any.whl)" \
   --wheel "$(pinned threadpoolctl-3.7.0-py3-none-any.whl)" \
   --wheel "$(pinned narwhals-2.27.1-py3-none-any.whl)" \
-  --wheel "$(pinned reportlab-5.0.1-py3-none-any.whl)" \
+  --wheel "$(pinned reportlab-5.2.0-py3-none-any.whl)" \
   --wheel "$(pinned formulaic-1.2.2-py3-none-any.whl)" \
   --wheel "$(pinned interface_meta-2.0.1-py3-none-any.whl)" \
   --wheel "$(pinned wrapt-2.5.2-py3-none-any.whl)" \
@@ -342,6 +346,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --drop sklearn/datasets/images \
   --drop reportlab/fonts \
   --drop reportlab/graphics/barcode \
+  --drop reportlab/lib/fontfinder.py \
   --keep statsmodels/datasets/cancer=__init__.py,data.py \
   --keep statsmodels/datasets/ccard=__init__.py,data.py \
   --keep statsmodels/datasets/china_smoking=__init__.py,data.py \
@@ -384,6 +389,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --file "$HERE/recipes/reportlab_start_up_stand_in.py=reportlab_mods.py" \
   --file "$HERE/recipes/reportlab_start_up_stand_in.py=reportlab_settings.py" \
   --file "$HERE/recipes/guest/host/__init__.py=host/__init__.py" \
+  --file "$HERE/recipes/guest/host/_calls.py=host/_calls.py" \
   --file "$HERE/recipes/guest/host/tools.py=host/tools.py" \
   --file "$HERE/recipes/guest/host/display.py=host/display.py" \
   --file "$HERE/recipes/guest/host/figures.py=host/figures.py" \

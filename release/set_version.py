@@ -6,6 +6,9 @@ A version is `MAJOR.MINOR.PATCH`, or `MAJOR.MINOR.PATCH-<stage>.<n>` for a pre-r
 `<stage>` is `a`, `b`, or `rc`, such as `0.1.0-rc.1`. No number has a leading zero. Python packages
 carry the PEP 440 spelling (`0.1.0rc1`). Cargo, npm, and release tags carry `0.1.0-rc.1`.
 
+Run it in the last change before the version is released, and no earlier. The install lines of the
+README and the pages name the version, so until then they name one that a reader can install.
+
 `PLACES` lists every spot a version is written. The script rewrites each of them, runs `cargo update
 --workspace --offline` to keep `Cargo.lock` in step, and then reads each of them again. It writes
 nothing when a file or a spot is missing, and it fails when any spot or any workspace package in

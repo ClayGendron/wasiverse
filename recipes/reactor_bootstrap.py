@@ -7,15 +7,19 @@ Step 60 compiles this file with the pinned host Python (the guest's own version)
 marshalled code into the reactor, so no start compiles it (scripts/freeze_bootstrap.py). Its
 frames are named `<reactor>`, which `_report` strips from tracebacks.
 
-Every program runs in a fresh `__main__` made at run time: the snapshot's own was made
-before `gc.freeze()`, and a file left open beside a function defined in it was never finalized.
+Every program and every session runs in a fresh `__main__` made at run time: the snapshot's own
+was made before `gc.freeze()`, and a file left open beside a function defined in it was never
+finalized.
 A script and `-m` run in that `__main__` itself, as CPython's own entry points run them, not in
 runpy's temporary module, which lost such a file on both binaries.
 
 A call from a starting image runs in the image's own `__main__`, the module the host's code ran
-in, so a call means what one program of the code and the call's means. It ends through `_end`,
-without Python's teardown of every module the image holds: the call's own names are dropped and
-collected, so what they held is finalized, and a writer it hung elsewhere is flushed.
+in, so a call means what one program of the code and the call's means.
+
+Every call ends through `_end`, without Python's teardown of every module the interpreter holds,
+since the instance is discarded at once. The exit handlers run, and then the finalizer of every
+object the call made, wherever it is held (recipes/finalizers.c). The call's `__main__`, or its own
+names in an image's, are dropped last.
 
 A start from a checkpoint, a live session's memory after its turns, is a starting image's call
 too: its first run or turn calls `_resume`, which takes the session's `__main__` as the image's
@@ -59,6 +63,7 @@ _prepared = False  # the host's code ran here through prepare: this instance is 
 _NOTHING = object()
 _image_underscore = _NOTHING  # builtins._ as the image holds it
 _image_main = None  # the __main__ the host's code ran in
+_own_main = None  # the __main__ a call that starts from no image made for itself
 _MODES = {"-Xhost-results": "results", "-Xhost-results=figures": "figures"}
 # What this start step takes from the host, as the build names it on MANIFEST's x-host-features
 # line, read from this tuple: a host refuses a feature the set it found does not name. A plain
@@ -72,6 +77,21 @@ _FIGURES = "module://host.figures"  # matplotlib's backend in figures mode
 _mode = None  # this start's results mode: None, "results" or "figures"
 _shown = None  # host.display, once results mode imported it
 _depth = 0  # the host's run, turn or prepare in progress: a run its code starts takes no step
+
+
+def _taken(name):
+    """A builtin module the end of a call uses, taken before any program can replace its
+    functions, and left out of `sys.modules` where the start of an interpreter leaves it out."""
+    here = name in sys.modules
+    module = __import__(name)
+    if not here:
+        del sys.modules[name]
+    return module
+
+
+_run_exit_handlers = _taken("atexit")._run_exitfuncs
+_collect = _taken("gc").collect
+_set_trace, _set_profile, _monitoring = sys.settrace, sys.setprofile, sys.monitoring
 
 
 def _enter_start_dir():
@@ -95,11 +115,15 @@ def _enter_start_dir():
 
 
 def _fresh_main():
-    # A __main__ made after the snapshot's freeze, so the collector frees it at finalization as
-    # it frees the plain binary's; the frozen one is dropped.
+    # A __main__ made after the snapshot's freeze, so the collector frees it at the call's end;
+    # the frozen one is dropped. A run that a program starts itself has its own, and the end
+    # knows the outermost one.
+    global _own_main
     main = type(sys)("__main__")
     main.__dict__.update(_MAIN_NAMES)
     sys.modules["__main__"] = main
+    if _depth <= 1:
+        _own_main = main
     return main
 
 
@@ -158,7 +182,7 @@ def _refresh(unbuffered):
     if lg is not None:
         import time
 
-        lg._startTime = time.time()
+        lg._startTime = time.time_ns()
     zi = sys.modules.get("zoneinfo")
     if zi is not None and "PYTHONTZPATH" in os.environ:
         zi.reset_tzpath()
@@ -600,6 +624,8 @@ def _start(environ):
     """A session's start, before its first turn's code, or before its shutdown when it ends with
     no turn: the setup, its working directory entered, and its folder. Returns None, or the status
     a working directory that cannot be entered ends the session with."""
+    if not _prepared:
+        _fresh_main()
     local = _setup(environ)
     failed = _enter_start_dir()
     if failed is not None:
@@ -710,16 +736,118 @@ def prepare(source, environ):
     return status
 
 
+# What most small programs do, for the rehearsal: text, a search, JSON, and an error of its own.
+_REHEARSAL = """\
+import json, re
+row = json.loads(json.dumps({"name": "a", "sizes": [1, 2.5, None, True]}))
+found = re.search(r"[a-z]+", row["name"])
+print(f"{row['name']}: {len(row['sizes'])}", found.group(0))
+raise ValueError(row["name"])
+"""
+
+# And what a program does that calls its caller's tools, with the caller's side of it.
+_TOOL_REHEARSAL = """\
+from host import tools
+for n in range(3):
+    row = tools.find("a", limit=n)
+print(tools.__all__, row)
+"""
+_TOOLS = [
+    {
+        "name": "find",
+        "description": "Find a row.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "limit": {"type": "integer", "default": 10},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {"type": "array", "items": {"type": "object"}},
+    },
+    {"name": "names", "inputSchema": {"type": "object", "properties": {}}},
+]
+
+
+def _answer(frame):
+    import json
+
+    asked = json.loads(frame)
+    answer = {"v": 1, "id": asked["id"], "ok": True}
+    if asked["op"] == "list":
+        answer["tools"] = _TOOLS
+    else:
+        answer["value"] = [{"name": "a", "limit": asked["args"]["limit"]}]
+    return json.dumps(answer).encode()
+
+
+def _rehearse_tools():
+    """The program above, with the host door's one function stood in for, since the build has no
+    host behind it."""
+    import host
+
+    import _host
+
+    door, _host.call = _host.call, _answer
+    try:
+        run(["python", "-c", _TOOL_REHEARSAL], {"PWD": "/", "HOME": "/"})
+    finally:
+        _host.call = door
+        sys.modules.pop("host.tools", None)
+        vars(host).pop("tools", None)
+        host._calls._next_id[0] = 0
+
+
+def _rehearse():
+    """Run a few small programs as the build makes the starting image, and leave no trace of them.
+    CPython fits a function's code to what it meets there the first times it runs, and remembers
+    where it found each attribute. With that done in the image, no run does it again, and the
+    pages it is written on stay shared."""
+    global _own_main
+    import builtins
+    import io
+    import linecache
+    import re
+
+    main = sys.modules["__main__"]
+    kept = sys.argv, sys.orig_argv, sys.stdout, sys.stderr
+    environ = dict(os.environ)
+    sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+    try:
+        for _ in range(4):
+            run(["python", "-c", "pass"], {"PWD": "/", "HOME": "/"})
+            run(["python", "-c", _REHEARSAL], {"PWD": "/", "HOME": "/"})
+            _run_turn("row = [1]\nrow\n", "<turn 1>")
+            _rehearse_tools()
+        said = sys.stdout.getvalue(), sys.stderr.getvalue().splitlines()[-1:]
+    finally:
+        sys.argv, sys.orig_argv, sys.stdout, sys.stderr = kept
+    lines = "a: 4 a\n[1]\n['find', 'names'] [{'name': 'a', 'limit': 2}]\n"
+    if said != (lines * 4, ["ValueError: a"]):
+        raise RuntimeError(f"the rehearsal went wrong: {said}")
+    os.environ.clear()
+    os.environ.update(environ)
+    sys.modules["__main__"] = main
+    _own_main = None
+    del builtins._
+    re.purge()
+    linecache.clearcache()
+    linecache._interactive_cache.clear()
+
+
 def _resume():
     """The start of an instance a checkpoint's image was copied into, before its first run or
     turn: the import path the bootstrap began with, and the importer cache without the session's
     other entries, so the start imports only from its own path; the session's `__main__` taken
     as the image's, with every name it holds, so a call's end drops only what the call bound; and
     the session's heap frozen out of the collector's way, as a starting image's is."""
-    global _MAIN_NAMES, _prepared, _image_underscore, _image_main
+    global _MAIN_NAMES, _prepared, _image_underscore, _image_main, _own_main
     import builtins
     import gc
 
+    _own_main = None
     sys.path = list(_BASE_PATH)
     for key in [k for k in sys.path_importer_cache if k not in _BASE_PATH]:
         del sys.path_importer_cache[key]
@@ -731,72 +859,63 @@ def _resume():
 
 
 def _end():
-    """The end of a call from a starting image: True, or False when a standard stream could not
-    be flushed. The image's frozen heap is left as it is; only the call's own objects are
-    walked and collected."""
-    import atexit
+    """The end of a call: True, or False when a standard stream could not be flushed. What
+    CPython does at its own end happens here in its order: the exit handlers, a flush of the
+    standard streams, and the finalizers, those of what `__main__` held first. A file's finalizer
+    writes what the file still holds. The heap an image froze is left as it is."""
     import builtins
-    import gc
 
-    atexit._run_exitfuncs()
-    main = _image_main.__dict__
-    for name in [n for n in main if main[n] is not _MAIN_NAMES.get(n, _NOTHING)]:
-        del main[name]
-    for name in ("last_exc", "last_type", "last_value", "last_traceback"):
-        if hasattr(sys, name):
-            delattr(sys, name)
-    if builtins.__dict__.get("_", _NOTHING) is not _image_underscore:
-        builtins.__dict__.pop("_", None)  # a session's last echoed value
-    gc.collect()
-    _flush_writers(gc.get_objects())
-    ok = True
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.flush()
-        except Exception:
-            ok = False
+    global _own_main
+    _shut_threading()
+    _run_exit_handlers()
+    ok = _flush_standard(False)  # noqa: F821 -- reactor_main.c adds it to this module
+    try:
+        for name in ("stdin", "stdout", "stderr"):  # as finalize_modules puts them back
+            setattr(sys, name, getattr(sys, f"__{name}__", None))
+        for name in ("last_exc", "last_type", "last_value", "last_traceback"):
+            if hasattr(sys, name):
+                delattr(sys, name)
+        if builtins.__dict__.get("_", _NOTHING) is not _image_underscore:
+            builtins.__dict__.pop("_", None)  # a session's last echoed value
+        _stop_watching()
+        made = {}
+        if _prepared:
+            main = _image_main.__dict__
+            made = {n: main[n] for n in main if main[n] is not _MAIN_NAMES.get(n, _NOTHING)}
+        elif _own_main is not None:
+            made = _own_main.__dict__
+        _finalize(made)  # noqa: F821
+        # Then the names go. An object that no collector tracks is finalized here, and a weak
+        # reference to what is gone calls its callback.
+        if _prepared:
+            for name in made:
+                main.pop(name, None)
+        else:
+            sys.modules.pop("__main__", None)
+            _own_main = None
+        del made
+        _collect()
+        _finalize({})  # noqa: F821
+    finally:
+        ok = _flush_standard(True) and ok  # noqa: F821
     return ok
 
 
-def _flush_writers(objects):
-    """Flush every open text file and buffered writer among `objects`. A writer stacked on another
-    (a gzip file's own buffer) pushes bytes into the lower one when it flushes, so the writers'
-    pass is repeated while a pass moved any of them, three passes at most."""
-    import io
-
-    texts = [o for o in objects if isinstance(o, io.TextIOWrapper)]
-    writers = [o for o in objects if isinstance(o, (io.BufferedWriter, io.BufferedRandom))]
-    del objects
-    for f in texts:
-        _flush_one(f)
-    for _ in range(3):
-        if not any([_flush_one(f) for f in writers]):
-            break
-
-
-def _flush_one(f):
-    """Flush `f` if it is open: whether it may have written (always, when its raw stream cannot
-    tell its position). An exception is printed as one ignored in a finalizer, and dropped."""
-    try:
-        if f.closed:
-            return False
-    except Exception:
-        return False  # a detached wrapper
-    before = _position(f)
-    try:
-        f.flush()
-    except Exception as exc:
+def _shut_threading():
+    """Tell `threading` that the program is over, as CPython does before the exit handlers."""
+    threading = sys.modules.get("threading")
+    if threading is not None:
         try:
-            print(f"Exception ignored in: {f!r}", file=sys.stderr)
-            sys.__excepthook__(type(exc), exc, exc.__traceback__)
-        except Exception:
-            pass
-        return False
-    return before is None or _position(f) != before
+            threading._shutdown()
+        except BaseException as exc:
+            _report(exc, False)
 
 
-def _position(f):
-    try:
-        return f.raw.tell()
-    except Exception:
-        return None
+def _stop_watching():
+    """Take away the program's trace and profile functions and its monitoring tools: their own
+    names are about to go, and each would then raise in the code that ends the call."""
+    _set_trace(None)
+    _set_profile(None)
+    for tool in range(6):
+        if _monitoring.get_tool(tool) is not None:
+            _monitoring.set_events(tool, 0)

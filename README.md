@@ -24,7 +24,7 @@ cargo install wasiverse
 Or install the command alone on Linux and macOS.
 
 ```sh
-curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1/install.sh | sh
+curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.2/install.sh | sh
 ```
 
 ## The First Program
@@ -108,13 +108,13 @@ Remaining examples on this page will be written in Python, but are also supporte
 
 | Program | What it is | Version | Download |
 |---|---|---|---|
-| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | 297.0 MiB |
-| `js` | JavaScript and TypeScript on QuickJS-ng | 0.1.0 | 3.7 MiB |
+| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.3 | 305.0 MiB |
+| `js` | JavaScript and TypeScript on QuickJS-ng | 0.1.0 | 4.0 MiB |
 | `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | 26.7 MiB |
 | `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.5 MiB |
 | `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 | 165.5 KiB |
 | `utils` | 16 POSIX text and file utilities in one program | 0.1.0 | 363.5 KiB |
-| `sqlite3` | The SQLite shell | 3.54.1 | 645.9 KiB |
+| `sqlite3` | The SQLite shell | 3.55.0 | 661.1 KiB |
 | `rg` | ripgrep, a fast text search | 16.0.0 | 1.2 MiB |
 | `sed` | FreeBSD's sed | 14.2.0 | 133.6 KiB |
 
@@ -332,8 +332,8 @@ with wasiverse.open_session("python") as session:
 ```
 
 ```text
-4,491.6 million instructions
-    2.3 million instructions
+2,900.9 million instructions
+    4.0 million instructions
     0.6 million instructions 'east'
 ```
 
@@ -369,9 +369,9 @@ for region in ["east", "west"]:
 ```
 
 ```text
-load 4,493.7 million instructions
-fork     3.9 million instructions 125
-fork     4.0 million instructions 210
+load 2,904.7 million instructions
+fork     3.7 million instructions 125
+fork     3.7 million instructions 210
 ```
 
 The load runs once. Each fork starts with pandas imported and the full `sales` table. The second fork prints 210 because it does not see the first fork's change. `snapshot.save(path)` writes a snapshot to disk, and `Snapshot.load(path)` reads it in a later process.

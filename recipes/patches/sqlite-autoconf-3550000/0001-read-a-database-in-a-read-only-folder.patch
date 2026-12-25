@@ -1,0 +1,66 @@
+diff --git a/sqlite3.c b/sqlite3.c
+index 597f0ff..21ce7df 100644
+--- a/sqlite3.c
++++ b/sqlite3.c
+@@ -44345,6 +44345,12 @@ static int nolockClose(sqlite3_file *id) {
+ **    (2)  An application crash or power loss can leave stale lock files
+ **         sitting around that need to be cleared manually.
+ **
++** A client that opened the database for reading only, in a folder where it may
++** not write, can make no lock directory.  It reads without one, unless another
++** client's lock directory is there.  Nothing then holds off a client that may
++** write.  A reader beside one that commits can fail, and it can also give old
++** and new rows in one answer, with no error.
++**
+ ** Nevertheless, a dotlock is an appropriate locking mode for use if no
+ ** other locking strategy is available.
+ **
+@@ -44360,6 +44366,15 @@ static int nolockClose(sqlite3_file *id) {
+ */
+ #define DOTLOCK_SUFFIX ".lock"
+ 
++/*
++** True if pFile is open for reading only, and making or removing its lock
++** directory failed with an error that says that its folder may not be written.
++*/
++static int dotlockReadsWithoutLock(unixFile *pFile, int posixError){
++  return (pFile->ctrlFlags & UNIXFILE_RDONLY)!=0
++      && (posixError==EROFS || posixError==EPERM || posixError==EACCES);
++}
++
+ /*
+ ** This routine checks if there is a RESERVED lock held on the specified
+ ** file by this or any other process. If the caller holds a SHARED
+@@ -44434,13 +44449,15 @@ static int dotlockLock(sqlite3_file *id, int eFileLock) {
+     int tErrno = errno;
+     if( EEXIST == tErrno ){
+       rc = SQLITE_BUSY;
++    } else if( dotlockReadsWithoutLock(pFile, tErrno) ){
++      rc = osAccess(zLockFile, 0)==0 ? SQLITE_BUSY : SQLITE_OK;
+     } else {
+       rc = sqliteErrorFromPosixError(tErrno, SQLITE_IOERR_LOCK);
+       if( rc!=SQLITE_BUSY ){
+         storeLastErrno(pFile, tErrno);
+       }
+     }
+-    return rc;
++    if( rc!=SQLITE_OK ) return rc;
+   }
+ 
+   /* got it, set the type and return ok */
+@@ -44485,13 +44502,10 @@ static int dotlockUnlock(sqlite3_file *id, int eFileLock) {
+   rc = osRmdir(zLockFile);
+   if( rc<0 ){
+     int tErrno = errno;
+-    if( tErrno==ENOENT ){
+-      rc = SQLITE_OK;
+-    }else{
+-      rc = SQLITE_IOERR_UNLOCK;
++    if( tErrno!=ENOENT && !dotlockReadsWithoutLock(pFile, tErrno) ){
+       storeLastErrno(pFile, tErrno);
++      return SQLITE_IOERR_UNLOCK;
+     }
+-    return rc;
+   }
+   pFile->eFileLock = NO_LOCK;
+   return SQLITE_OK;

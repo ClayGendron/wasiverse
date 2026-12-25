@@ -6,13 +6,17 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import os
+import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 import wasiverse
 
-from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._fixtures import _wasiverse_test_env, artifacts_ready, release_tag
 from tests._python_session_cases import FUEL
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
@@ -114,6 +118,28 @@ def test_randomness_and_the_environment_are_each_starts_own(artifacts_ready: Pat
     assert first[0] != second[0], (first, second)
     assert first[1] == second[1] == ran[1] == mine[1], (first, second, ran, mine)
     assert (first[2], second[2], ran[2]) == ("None", "start", "None"), (first, second, ran)
+
+
+# What a module read or drew when it was imported, which a start must read or draw again.
+FRESH = """
+import logging, os, random, secrets, tempfile, uuid
+print(logging.LogRecord("a", 20, "p", 1, "m", (), None).relativeCreated < 60_000)
+print(random.random(), random.Random().random(), secrets.token_hex(8), uuid.uuid4())
+print(next(tempfile._get_candidate_names()), os.urandom(4).hex())
+"""
+
+
+@pytest.mark.parametrize("code", [None, "import logging, random, tempfile, uuid"])
+def test_a_module_the_start_holds_is_as_if_just_imported(
+    artifacts_ready: Path, code: str | None
+) -> None:
+    """The starting image, and a snapshot, hold modules that were imported long before the run. A
+    log record counts from this start, and nothing random is the same in two starts."""
+    made = wasiverse.make_snapshot("python", code) if code is not None else None
+    runs = [_ok(wasiverse.run("python", ["-c", FRESH], snapshot=made)).split() for _ in range(2)]
+    assert runs[0][0] == runs[1][0] == "True"
+    assert len(runs[0]) == 7
+    assert not [a for a, b in zip(runs[0][1:], runs[1][1:], strict=True) if a == b]
 
 
 def test_a_file_left_open_refuses_the_snapshot_and_the_session_goes_on(
@@ -617,6 +643,55 @@ def test_a_saved_snapshot_loads_and_runs(
     assert _ok(there) == _ok(here) == "1\n"
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the system has no fork")
+def test_a_saved_snapshot_loaded_before_a_fork_serves_the_workers(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A server may load its snapshot once and fork its workers after, since a load runs no
+    program."""
+    wasiverse.make_snapshot("python", "x = 41").save(tmp_path / "saved")
+    script = """
+import os, sys, wasiverse
+snapshot = wasiverse.Snapshot.load(sys.argv[1])
+for _ in range(2):
+    worker = os.fork()
+    if not worker:
+        done = wasiverse.run("python", ["-c", "print(x + 1)"], snapshot=snapshot)
+        os._exit(0 if done.stdout == b"42\\n" else 3)
+    assert os.waitstatus_to_exitcode(os.waitpid(worker, 0)[1]) == 0
+"""
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script, str(tmp_path / "saved")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+def test_a_snapshot_is_checked_in_the_store_it_was_made_from(
+    artifacts_ready: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default store is empty here, so a check that looked there would find no program. A
+    snapshot loaded from a file names no `Wasiverse`, and it is checked in the default store."""
+    program = Path(release_tag("js")) / "js"
+    shutil.copytree(Path(os.environ["WASIVERSE_STORE"]) / program, tmp_path / "own" / program)
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("WASIVERSE_STORE", str(tmp_path / "empty"))
+    own = wasiverse.Wasiverse(store=tmp_path / "own")
+    made = own.make_snapshot("js", "globalThis.n = 7")
+    made.check()
+    with own.open_session("js", snapshot=made) as session:
+        session.run("n += 1")
+        session.snapshot().check()
+    made.save(tmp_path / "js.snapshot")
+    with pytest.raises(wasiverse.NotDownloaded):
+        wasiverse.Snapshot.load(tmp_path / "js.snapshot").check()
+    shutil.rmtree(tmp_path / "own")
+    with pytest.raises(wasiverse.NotDownloaded):
+        made.check()
+
+
 def test_concurrent_runs_share_one_snapshot(
     artifacts_ready: Path, namespace_snapshot: wasiverse.Snapshot
 ) -> None:
@@ -658,7 +733,8 @@ PLOT = (
 def test_a_snapshot_of_every_package_runs_a_hello_and_a_plot(artifacts_ready: Path) -> None:
     """A snapshot that imports every package the program lists, made with a writable root for
     Matplotlib's cache: a hello from it costs only its own work, and pyplot draws. A snapshot
-    of one distribution imports the modules the program's package listing names for it."""
+    of one distribution holds the modules a caller meets, which the package itself loads only
+    when they are asked for."""
     every = wasiverse.make_snapshot("python", packages=True, root=True, max_fuel=10**13)
     hello = wasiverse.run(
         "python", ["-c", "print('hello')"], snapshot=every, root=True, max_fuel=FUEL
@@ -669,7 +745,7 @@ def test_a_snapshot_of_every_package_runs_a_hello_and_a_plot(artifacts_ready: Pa
     [listed] = [p for p in wasiverse.packages("python") if p.name == "scikit-learn"]
     assert listed.imports, listed
     learn = wasiverse.make_snapshot("python", packages=["scikit-learn"])
-    names = repr(list(listed.imports))
+    names = repr([*listed.imports, "sklearn.linear_model", "sklearn.model_selection"])
     imported = wasiverse.run(
         "python",
         ["-c", f"import sys; print(all(n in sys.modules for n in {names}))"],

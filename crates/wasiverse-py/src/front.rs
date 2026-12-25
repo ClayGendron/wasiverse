@@ -37,6 +37,19 @@ impl HandleFileProvider for ServedByPython {
     }
 }
 
+/// A mount Python serves by path, whose adapter holds each open file whole.
+struct ServedByPath(Arc<dyn HandleFileProvider>);
+
+impl HandleFileProvider for ServedByPath {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        self.0.serve(request)
+    }
+
+    fn copies_open_files(&self) -> bool {
+        true
+    }
+}
+
 /// The front door's error as the Python exception the library raises for it.
 pub fn error_to_py(err: Error) -> PyErr {
     let message = err.to_string();
@@ -55,7 +68,7 @@ pub fn error_to_py(err: Error) -> PyErr {
             let Some(out) = completed else {
                 return NativeSnapshotFailed::new_err((message, reason));
             };
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 let d = PyDict::new(py);
                 let filled = (|| -> PyResult<()> {
                     d.set_item("exit_code", out.exit_code)?;
@@ -164,7 +177,7 @@ impl NativeWasiverse {
     ) -> PyResult<Vec<(String, String, Vec<String>)>> {
         let wv = Arc::clone(&self.inner);
         let listed = py
-            .allow_threads(move || wv.packages(&program))
+            .detach(move || wv.packages(&program))
             .map_err(error_to_py)?;
         Ok(listed
             .into_iter()
@@ -174,7 +187,7 @@ impl NativeWasiverse {
 
     /// Every catalog program, by tier and then name, and whether the store holds the files a run
     /// of it reads.
-    fn catalog(&self, py: Python<'_>) -> PyResult<Vec<PyObject>> {
+    fn catalog(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
         let mut out = Vec::new();
         for p in self.inner.catalog() {
             let d = PyDict::new(py);
@@ -214,7 +227,7 @@ impl NativeWasiverse {
         let opts = front_session::session_options(options, serve)?;
         let wv = Arc::clone(&self.inner);
         let session = py
-            .allow_threads(move || wv.open_session(&program, opts))
+            .detach(move || front_session::unless_left(|| wv.open_session(&program, opts)))?
             .map_err(error_to_py)?;
         Ok(NativeDoorSession::new(session))
     }
@@ -244,7 +257,7 @@ impl NativeWasiverse {
         let mut opts = front_session::session_options(options, serve)?;
         if let Some(host) = on_host_call {
             opts.on_host_call = Some(OnHostCall::new(move |frame| {
-                Python::with_gil(|py| {
+                crate::callers_code::call(|py| {
                     let reply = host.call1(py, (PyBytes::new(py, frame),)).ok()?;
                     reply.extract::<Option<Vec<u8>>>(py).ok().flatten()
                 })
@@ -252,7 +265,7 @@ impl NativeWasiverse {
         }
         let wv = Arc::clone(&self.inner);
         let snap = py
-            .allow_threads(move || wv.make_snapshot(&program, from, opts))
+            .detach(move || front_session::unless_left(|| wv.make_snapshot(&program, from, opts)))?
             .map_err(error_to_py)?;
         Ok(NativeSnapshot::from_core(snap))
     }
@@ -262,7 +275,7 @@ impl NativeWasiverse {
     fn check_snapshot(&self, py: Python<'_>, snapshot: &NativeSnapshot) -> PyResult<()> {
         let snap = snapshot.inner.clone();
         let wv = Arc::clone(&self.inner);
-        py.allow_threads(move || wv.check_snapshot(&snap))
+        py.detach(move || wv.check_snapshot(&snap))
             .map_err(error_to_py)
     }
 
@@ -277,7 +290,7 @@ impl NativeWasiverse {
         let opts = run_options(options, Arc::new(ServedByPython))?;
         let wv = Arc::clone(&self.inner);
         let run = py
-            .allow_threads(move || {
+            .detach(move || {
                 let argv: Vec<&str> = args.iter().map(String::as_str).collect();
                 wv.start(&program, &argv, opts)
             })
@@ -296,7 +309,7 @@ impl NativeWasiverse {
         let opts = run_options(options, Arc::new(ServedByPython))?;
         let wv = Arc::clone(&self.inner);
         let run = py
-            .allow_threads(move || {
+            .detach(move || {
                 let argv: Vec<&str> = args.iter().map(String::as_str).collect();
                 wv.start_wasm(&wasm, &argv, opts)
             })
@@ -388,14 +401,21 @@ impl NativeRun {
 #[pymethods]
 impl NativeRun {
     /// Run the program to its next event or its end: `{"kind": "raw" | "fs" | "output" |
-    /// "done", ...}`.
-    fn step(&self, py: Python<'_>) -> PyResult<PyObject> {
+    /// "done", ...}`. With `sleeps`, a sleep of the program's is an event too.
+    #[pyo3(signature = (sleeps=false))]
+    fn step(&self, py: Python<'_>, sleeps: bool) -> PyResult<Py<PyAny>> {
         let mut run = self.take()?;
-        let (run, next) = py.allow_threads(move || {
-            let next = run.step();
-            (run, next)
+        let (run, next) = py.detach(move || {
+            let next = match sleeps {
+                true => wasiverse::internal::step_handing_out_sleeps(&mut run),
+                false => run.step(),
+            };
+            // A run that ended goes here, with Python's lock released, since its private folder
+            // is removed with it.
+            let goes_on = matches!(next, Ok(Next::Event(_)));
+            (goes_on.then_some(run), next)
         });
-        if matches!(next, Ok(Next::Event(_))) {
+        if let Some(run) = run {
             self.put(run);
         }
         next_to_py(py, next.map_err(error_to_py)?)
@@ -405,6 +425,16 @@ impl NativeRun {
     #[pyo3(signature = (response=None))]
     fn answer_raw(&self, response: Option<Vec<u8>>) -> PyResult<()> {
         self.answer(Answer::HostCall(response))
+    }
+
+    /// The time of the sleep the last step handed out has passed, or the run was stopped.
+    fn answer_slept(&self) -> PyResult<()> {
+        self.answer(Answer::Slept)
+    }
+
+    /// Whether the run was told to stop.
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
     }
 
     /// Answer a file operation with the reply Python's mount gave.
@@ -479,6 +509,21 @@ impl NativeRun {
         self.answer(front_tools::ended_answer(kind, message, fault, abandoned))
     }
 
+    /// Give up what the last step handed out, if it has no answer yet, and stop the program. The
+    /// steps after this ask only for a close with no commit for each file still open.
+    fn give_up(&self) -> PyResult<()> {
+        self.refuse_a_child()?;
+        let mut slot = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("the run's lock is poisoned"))?;
+        let run = slot
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("the run has ended"))?;
+        wasiverse::internal::give_up(run);
+        Ok(())
+    }
+
     /// Stop the run from any thread; it ends with `stopped` set to `"cancelled"`. A forked
     /// child stops nothing: the run is its parent's.
     fn cancel(&self) {
@@ -488,9 +533,9 @@ impl NativeRun {
         self.cancel.cancel();
     }
 
-    /// Stop the run and let go of all it holds. A forked child's copy is kept, not ended: the
-    /// run and its private folder are the parent's.
-    fn close(&self) {
+    /// Stop the run and let go of all it holds, with Python's lock released. A forked child's copy
+    /// is kept, not ended: the run and its private folder are the parent's.
+    fn close(&self, py: Python<'_>) {
         if self.in_a_child() {
             if let Ok(mut slot) = self.inner.try_lock()
                 && let Some(run) = slot.take()
@@ -500,9 +545,8 @@ impl NativeRun {
             return;
         }
         self.cancel.cancel();
-        if let Ok(mut slot) = self.inner.lock() {
-            *slot = None;
-        }
+        let run = self.inner.lock().ok().and_then(|mut slot| slot.take());
+        py.detach(move || drop(run));
     }
 }
 
@@ -513,7 +557,7 @@ fn stream_name(stream: OutputStream) -> &'static str {
     }
 }
 
-pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
+pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     match next {
         Next::Done(done) => {
@@ -543,6 +587,10 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
             d.set_item("kind", "tool")?;
             front_tools::call_to_py(py, &d, &call)?;
         }
+        Next::Event(Event::Sleep { duration, .. }) => {
+            d.set_item("kind", "sleep")?;
+            d.set_item("seconds", duration.as_secs_f64())?;
+        }
         Next::Event(other) => {
             return Err(PyRuntimeError::new_err(format!(
                 "an event this library does not answer: {other:?}"
@@ -552,7 +600,7 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
     Ok(d.into_any().unbind())
 }
 
-pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
+pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("exit_code", done.exit_code)?;
     d.set_item("stopped", done.stopped.as_ref().map(StopReason::as_str))?;
@@ -581,7 +629,7 @@ pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
 
 /// One display as `(data, truncated, stdout_at, stderr_at)`, its data a list of pairs in the
 /// order sent, each content a str or bytes.
-fn display_to_py(py: Python<'_>, display: wasiverse::results::Display) -> PyResult<PyObject> {
+fn display_to_py(py: Python<'_>, display: wasiverse::results::Display) -> PyResult<Py<PyAny>> {
     let data = PyList::empty(py);
     for (mime, content) in display.data {
         let content = match content {
@@ -612,19 +660,19 @@ pub(crate) fn get_seconds(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<D
     get::<f64>(d, key)?.map(|s| seconds_of(key, s)).transpose()
 }
 
-pub(crate) fn get<'py, T: FromPyObject<'py>>(
+pub(crate) fn get<'py, T: FromPyObjectOwned<'py>>(
     d: &Bound<'py, PyDict>,
     key: &str,
 ) -> PyResult<Option<T>> {
     match d.get_item(key)? {
-        Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
+        Some(v) if !v.is_none() => v.extract().map(Some).map_err(Into::into),
         _ => Ok(None),
     }
 }
 
 /// A limit as the caller left it. Python sends only the limits its caller named: a key the dict
 /// lacks keeps `default`, which is the front door's own; `None` lifts the limit; a value sets it.
-pub(crate) fn named<'py, T: FromPyObject<'py>>(
+pub(crate) fn named<'py, T: FromPyObjectOwned<'py>>(
     d: &Bound<'py, PyDict>,
     key: &str,
     default: Option<T>,
@@ -632,7 +680,7 @@ pub(crate) fn named<'py, T: FromPyObject<'py>>(
     match d.get_item(key)? {
         None => Ok(default),
         Some(v) if v.is_none() => Ok(None),
-        Some(v) => Ok(Some(v.extract()?)),
+        Some(v) => v.extract().map(Some).map_err(Into::into),
     }
 }
 
@@ -673,9 +721,11 @@ pub(crate) fn shared(
     provider: Arc<dyn HandleFileProvider>,
 ) -> PyResult<Shared> {
     let grants: Vec<(String, String, bool)> = get(d, "grants")?.unwrap_or_default();
-    // Each mount's files when it holds them in memory, or none when Python's code serves it.
+    // Each mount's files when it holds them in memory, or none when Python's code serves it, and
+    // then whether it does by path.
     type HeldFiles = Option<Vec<(String, Vec<u8>)>>;
-    let mounts: Vec<(String, bool, HeldFiles)> = get(d, "mounts")?.unwrap_or_default();
+    let mounts: Vec<(String, bool, HeldFiles, bool)> = get(d, "mounts")?.unwrap_or_default();
+    let by_path: Arc<dyn HandleFileProvider> = Arc::new(ServedByPath(Arc::clone(&provider)));
     let root = match (get::<bool>(d, "root_private")?, get::<String>(d, "root")?) {
         (_, Some(folder)) => Some(Root::Folder(PathBuf::from(folder))),
         (Some(true), None) => Some(Root::Private),
@@ -686,7 +736,7 @@ pub(crate) fn shared(
         _ => None,
     };
     let determinism = match d.get_item("determinism")? {
-        Some(v) if !v.is_none() => determinism(v.downcast::<PyDict>()?)?,
+        Some(v) if !v.is_none() => determinism(v.cast::<PyDict>()?)?,
         _ => Determinism::default(),
     };
     let results = match get::<String>(d, "results")?.as_deref() {
@@ -706,9 +756,10 @@ pub(crate) fn shared(
             .collect(),
         mounts: mounts
             .into_iter()
-            .map(|(sandbox_path, writable, held)| {
+            .map(|(sandbox_path, writable, held, is_by_path)| {
                 let source = match held {
                     Some(files) => MountSource::Memory(files.into_iter().collect()),
+                    None if is_by_path => MountSource::Provider(Arc::clone(&by_path)),
                     None => MountSource::Provider(Arc::clone(&provider)),
                 };
                 let mut mount = Mount::read_only(source, sandbox_path);
@@ -821,7 +872,7 @@ fn determinism(d: &Bound<'_, PyDict>) -> PyResult<Determinism> {
 /// The library's deterministic preset for a 32-byte seed, as the fields `Determinism`
 /// takes.
 #[pyfunction]
-pub fn deterministic_preset(py: Python<'_>, seed: Vec<u8>) -> PyResult<PyObject> {
+pub fn deterministic_preset(py: Python<'_>, seed: Vec<u8>) -> PyResult<Py<PyAny>> {
     let seed = <[u8; 32]>::try_from(seed)
         .map_err(|_| PyValueError::new_err("determinism seed must be 32 bytes"))?;
     let p = Determinism::deterministic(seed);

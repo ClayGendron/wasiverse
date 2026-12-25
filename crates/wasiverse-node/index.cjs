@@ -2,16 +2,25 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const { types } = require("node:util");
 
 const {
   ERROR_CODES,
   Errno,
   invalid,
+  reading,
+  itemsOf,
+  isPlainArray,
+  textsOf,
+  checkWellFormed,
   normalizeError,
   errorMessageOf,
   toBuffer,
+  isBytes,
+  lostMemory,
+  copyOfView,
+  viewRange,
   wholeBuffer,
-  fromBase64,
   normalizeU64Opt,
   checkMillis,
   millisOpt,
@@ -33,12 +42,7 @@ const {
   MemorySource,
   Mount,
   prepareMounts,
-  checkSendable,
-  sendableChars,
-  OTHER_OPTIONS_ROOM,
-  base64Chars,
-  viewedRange,
-  rangeBytes,
+  viewedBytes,
   useNative,
 } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
@@ -48,22 +52,17 @@ const { nativePackageDir } = require("./lib/platform.cjs");
 
 // The key a check of this package gives a catalog file under; not part of the package's API.
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
-// The key a check gives the most characters the memory files and stdin may take of the text a
-// call sends under, so that the refusal of more is checked without hundreds of MiB; not part of
-// the package's API.
-const TEST_SENDABLE_CHARS = Symbol.for("wasiverse.testSendableChars");
 // The key a check gives the grace a stopped call is awaited for under, so that a check of a
 // call that never settles is quick; not part of the package's API.
 const TEST_GRACE_MS = Symbol.for("wasiverse.testGraceMs");
+
+const PACKAGE_VERSION = require("./package.json").version;
 
 let cachedNative = null;
 let nativeDir = null;
 // A catalog file a check of this package names for every front door made after it, the
 // default one included, through the same key on the module; never set otherwise.
 let testCatalogPath = null;
-// The most characters a check lets the memory files and stdin take, or null for the runtime's
-// own.
-let testSendableChars = null;
 
 // A catalog file a check names, or null. Only an addon built with the test switches takes one;
 // the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
@@ -86,16 +85,11 @@ function loadNative() {
   if (cachedNative) return cachedNative;
   // An addon built into this folder, as a checkout builds it, comes before the platform's package.
   const local = path.join(__dirname, "wasiverse.node");
-  if (fs.existsSync(local)) {
-    cachedNative = require(local);
-    nativeDir = __dirname;
-    return cachedNative;
-  }
+  if (fs.existsSync(local)) return keepNative(require(local), __dirname);
   const dir = nativePackageDir();
+  let native;
   try {
-    cachedNative = require(path.join(dir, "wasiverse.node"));
-    nativeDir = dir;
-    return cachedNative;
+    native = require(path.join(dir, "wasiverse.node"));
   } catch (err) {
     const wrapped = new Error(
       `Failed to load the native wasiverse addon from ${dir}: ${errorMessageOf(err)}`
@@ -103,6 +97,26 @@ function loadNative() {
     wrapped.code = ERROR_CODES.RUNTIME;
     throw wrapped;
   }
+  return keepNative(native, dir);
+}
+
+// Keep the addon in `dir` for every later call, unless it was built at another version than this
+// package. The two are made for each other, and a call between two versions could be misread.
+function keepNative(native, dir) {
+  const built = ownValue(native, "VERSION");
+  if (built !== PACKAGE_VERSION) {
+    const other = typeof built === "string" ? `version ${built}` : "another version, which it does not name";
+    throw Object.assign(
+      new Error(
+        `the native wasiverse addon in ${dir} is ${other}, and this package is version ${PACKAGE_VERSION}: ` +
+          "install both at one version"
+      ),
+      { code: ERROR_CODES.RUNTIME }
+    );
+  }
+  cachedNative = native;
+  nativeDir = dir;
+  return native;
 }
 
 function rethrow(fn) {
@@ -134,8 +148,8 @@ function checkFunction(value, name) {
 
 function checkGrants(grants) {
   if (grants === undefined || grants === null) return [];
-  if (!Array.isArray(grants)) throw invalid("grants must be an array of { hostPath, sandboxPath }");
-  return grants.map((given, i) => {
+  const wrong = "grants must be an array of { hostPath, sandboxPath }";
+  return itemsOf(grants, "grants", wrong, isPlainArray).map((given, i) => {
     const g = given !== null && typeof given === "object" ? own(given, `grants[${i}]`) : {};
     if (typeof g.hostPath !== "string" || typeof g.sandboxPath !== "string") {
       throw invalid(`grants[${i}] needs hostPath and sandboxPath strings`);
@@ -154,8 +168,12 @@ function determinismToNative(determinism) {
   const out = own(determinism, "determinism");
   checkKeys(out, "determinism", "determinism.");
   if (out.seed !== undefined && out.seed !== null) {
-    if (!(out.seed instanceof Uint8Array)) throw invalid("determinism.seed must be 32 bytes");
-    out.seed = toBuffer(out.seed).toString("hex");
+    out.seed = reading("determinism.seed", () => {
+      if (!isBytes(out.seed)) throw invalid("determinism.seed must be 32 bytes");
+      const lost = lostMemory(out.seed);
+      if (lost !== null) throw invalid(`determinism.seed is a Uint8Array ${lost}, which has no bytes to read`);
+      return toBuffer(out.seed).toString("hex");
+    });
   }
   for (const k of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
     out[k] = normalizeU64Opt(out[k], `determinism.${k}`);
@@ -234,20 +252,14 @@ function checkText(value, name) {
   return value;
 }
 
-// The input, or `undefined` when left out: its `length` in bytes, and `bytes()`, which gives them.
-// Text is UTF-8, and text that holds a lone surrogate is no text, and is refused, never sent as
-// U+FFFD. A Uint8Array is read as a memory file's is: its length is counted now, and the bytes
-// sent are that range of its memory alone, copied only once their length has been checked
-// against what one string may hold, so a large input is refused before any copy is made.
+// The input's bytes, or `undefined` when left out. Text is UTF-8, and text that holds a lone
+// surrogate is no text, and is refused, never sent as U+FFFD. A Uint8Array is read as a memory
+// file's is: the bytes sent are those it views when it is read, and no others.
 function stdinOf(stdin) {
   if (stdin === undefined) return undefined;
-  if (typeof stdin !== "string") {
-    const range = viewedRange(stdin, "stdin");
-    return { length: range.length, bytes: () => rangeBytes(range, "stdin") };
-  }
+  if (typeof stdin !== "string") return viewedBytes(stdin, "stdin");
   if (!stdin.isWellFormed()) throw invalid("stdin holds a lone surrogate, which is not text");
-  const bytes = Buffer.from(stdin, "utf8");
-  return { length: bytes.length, bytes: () => bytes };
+  return Buffer.from(stdin, "utf8");
 }
 
 function checkOutputKeep(value) {
@@ -276,23 +288,22 @@ function checkRoot(root) {
   if (root === undefined || root === null || typeof root === "boolean" || typeof root === "string") {
     return root;
   }
-  if (root instanceof URL) throw invalid("root must be a folder's path; for a file URL, pass fileURLToPath(url)");
+  if (reading("root", () => root instanceof URL)) {
+    throw invalid("root must be a folder's path; for a file URL, pass fileURLToPath(url)");
+  }
   throw invalid("root must be true, false, or a folder's path");
 }
 
-// Whether `list` is an array of strings with no holes and no other key. A hole would be read
-// from the array's prototype.
-function isStrings(list) {
-  if (!Array.isArray(list)) return false;
-  const keys = Object.keys(list);
-  return keys.length === list.length && keys.every((key, i) => key === String(i) && typeof list[i] === "string");
+// The strings of `list`, copied, or a refusal with the words `wrong`.
+function checkStrings(list, name, wrong = `${name} must be an array of strings`) {
+  const texts = textsOf(list, name);
+  if (texts === undefined) throw invalid(wrong);
+  return texts;
 }
 
 // A list of strings, or left out.
 function checkTexts(list, name) {
-  if (list === undefined || list === null) return undefined;
-  if (!isStrings(list)) throw invalid(`${name} must be an array of strings`);
-  return [...list];
+  return list === undefined || list === null ? undefined : checkStrings(list, name);
 }
 
 // The options of a run, a session, or a snapshot as the addon reads them, and what stays here to
@@ -301,9 +312,8 @@ function checkTexts(list, name) {
 function prepareOptions(options, kind, what = kind === "session" ? "a session" : "a run") {
   const o = ownOptions(options, OPTIONS_NAMES[kind]);
   checkKeys(o, kind);
-  // The input is read first, so that it is checked with the memory mounts it is sent beside.
   const stdin = kind === "session" ? undefined : stdinOf(o.stdin);
-  const mounts = prepareMounts(o.mounts, { stdin, what, limit: testSendableChars ?? undefined });
+  const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
   // The run's own record, with no prototype, so `outputFailed` and the rest are read as its own.
   const handlers = Object.assign(Object.create(null), {
@@ -361,9 +371,15 @@ function prepareOptions(options, kind, what = kind === "session" ? "a session" :
       if (o[key] !== undefined) native[key] = normalizeU64Opt(o[key], key);
     }
   }
-  const text = optionsText(native, what, { mounts, stdin });
-  mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(text));
-  return { native: text, handlers };
+  // The memory files' bytes and stdin go beside the text, which names each by its place there.
+  const input = stdin === undefined ? {} : { stdinAt: mounts.bytes.length };
+  const bytes = stdin === undefined ? mounts.bytes : [...mounts.bytes, stdin];
+  const text = optionsText({ ...native, ...input }, what);
+  // The two options the bound comes from go alone, so the rest is never read twice.
+  const { maxStagedBytes, maxMemoryBytes } = native;
+  const bounds = jsonText({ maxStagedBytes, maxMemoryBytes }, "options");
+  mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(bounds));
+  return { native: text, bytes, handlers };
 }
 
 // The environment: a plain object of strings, as its own keys alone. A `Map` is refused, never
@@ -381,42 +397,16 @@ function checkEnv(env) {
 // object's own keys, and no `toJSON` of any prototype, so neither a key the caller's objects
 // inherit nor a function put on `Object.prototype` or `Array.prototype` changes what the addon
 // reads. Every value has been checked and copied by then, and the walk refuses anything that was
-// not. The memory files' bytes and stdin, the parts that can come near the longest string, are
-// written last. The rest is written first, an option at a time, and what the whole text would take
-// is checked by lengths, so a text past the longest string, whatever made it long, is refused with
-// a code that names the largest option before the large parts are built. The rest has room beside
-// the most the memory files and stdin may take, and may use more where they take less.
-function optionsText(native, what, { mounts, stdin }) {
-  const most = (testSendableChars ?? sendableChars()) + OTHER_OPTIONS_ROOM;
-  const piece = (key, value) =>
+// not. An option too long for one string is refused by its name.
+function optionsText(native, what) {
+  const given = Object.keys(native).filter((key) => native[key] !== undefined);
+  const pieces = given.map((key) =>
     withinOneString(() => {
-      const text = jsonText(value, `options.${key}`);
+      const text = jsonText(native[key], `options.${key}`);
       return joining(() => `${JSON.stringify(key)}:${text}`);
-    }, `options.${key} of ${what}`);
-  const pieces = new Map();
-  for (const key of Object.keys(native)) {
-    if (native[key] !== undefined) pieces.set(key, piece(key, native[key]));
-  }
-  // The braces, a comma between each two options, and stdin's key and quotes.
-  let rest = 2 + Math.max(0, pieces.size - 1) + (stdin === undefined ? 0 : ',"stdinB64":""'.length);
-  for (const text of pieces.values()) rest += text.length;
-  const large = (mounts?.fileChars ?? 0) + (stdin === undefined ? 0 : base64Chars(stdin.length));
-  if (rest + large > most) {
-    const [key, text] = [...pieces].reduce((a, b) => (b[1].length > a[1].length ? b : a));
-    throw invalid(
-      `${what} would send the engine ${rest + large} characters of text, more than the ${most} that ` +
-        `one JavaScript string may hold: the memory files and stdin take ${large}, and the other ` +
-        `options ${rest}, of which ${key} takes ${text.length}. Pass less in ${key}, or serve a large ` +
-        "input or file from a provider of your own.",
-      RangeError
-    );
-  }
-  if (mounts) {
-    mounts.writeFiles();
-    pieces.set("mounts", piece("mounts", native.mounts));
-  }
-  if (stdin !== undefined) pieces.set("stdinB64", piece("stdinB64", stdin.bytes().toString("base64")));
-  return withinOneString(() => joining(() => `{${[...pieces.values()].join(",")}}`), `the options of ${what}`);
+    }, `options.${key} of ${what}`)
+  );
+  return withinOneString(() => joining(() => `{${pieces.join(",")}}`), `the options of ${what}`);
 }
 
 function prepareTurn(options, session) {
@@ -424,9 +414,8 @@ function prepareTurn(options, session) {
   checkKeys(o, "turn");
   const onOutput = checkFunction(o.onOutput, "onOutput");
   const stdin = stdinOf(o.stdin);
-  const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
-  checkSendable({ stdin: stdinChars }, "a turn", testSendableChars ?? undefined);
   const native = {
+    stdinAt: stdin === undefined ? undefined : 0,
     timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
@@ -434,7 +423,7 @@ function prepareTurn(options, session) {
     streamOutput: onOutput !== null,
   };
   const handlers = Object.assign(Object.create(null), session, { onOutput, outputFailed: false });
-  return { native: optionsText(native, "a turn", { stdin }), handlers };
+  return { native: optionsText(native, "a turn"), bytes: stdin === undefined ? [] : [stdin], handlers };
 }
 
 function takeSnapshot(options, what) {
@@ -442,19 +431,17 @@ function takeSnapshot(options, what) {
   const snapshot = rest.snapshot;
   delete rest.snapshot;
   if (snapshot === undefined || snapshot === null) return { image: null, rest };
-  if (!(snapshot instanceof Snapshot)) {
+  const image = reading("snapshot", () => (snapshot instanceof Snapshot ? snapshot._native : undefined));
+  if (image === undefined) {
     throw invalid("snapshot must be a Snapshot, from makeSnapshot(), a session, or Snapshot.load()");
   }
-  return { image: snapshot._native, rest };
+  return { image, rest };
 }
 
 function checkArgs(args) {
-  const list = args === undefined || args === null ? [] : args;
-  if (!isStrings(list)) throw invalid("args must be an array of strings");
-  // A lone surrogate is no text, and would reach the program as U+FFFD without a word.
-  const bad = list.findIndex((a) => !a.isWellFormed());
-  if (bad !== -1) throw invalid(`args[${bad}] holds a lone surrogate, which is not text`);
-  return [...list];
+  const list = checkTexts(args, "args") ?? [];
+  for (let i = 0; i < list.length; i++) checkWellFormed(list[i], `args[${i}]`);
+  return list;
 }
 
 function checkName(name, what) {
@@ -480,10 +467,10 @@ function fileRecord(raw) {
 // One display Python sent: its content by MIME type, the types it cut to fit, and how many
 // bytes of each output stream were written before it.
 class Display {
-  constructor(raw) {
+  constructor(raw, buffers) {
     this.data = Object.freeze(
       Object.fromEntries(
-        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "b64") ? fromBase64(c.b64) : c.text])
+        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "bytes") ? wholeBuffer(buffers[c.bytes]) : c.text])
       )
     );
     this.truncated = Object.freeze(raw.truncated);
@@ -493,20 +480,20 @@ class Display {
   }
 }
 
-// How a run or a session's turn ended.
+// How a run or a session's turn ended. `buffers` holds the bytes `raw` names by their place.
 class Completed {
-  constructor(raw) {
+  constructor(raw, buffers) {
     this.exitCode = raw.exitCode;
     this.stopped = raw.stopped;
-    this.stdout = fromBase64(raw.stdoutB64);
-    this.stderr = fromBase64(raw.stderrB64);
+    this.stdout = wholeBuffer(buffers[raw.stdout]);
+    this.stderr = wholeBuffer(buffers[raw.stderr]);
     this.fuelUsed = raw.fuelUsed;
     this.truncated = raw.truncated;
     this.snapshotMemorySha256 = raw.snapshotMemorySha256;
     this.files = fileRecord(raw.files);
     this.tools = raw.tools;
-    this.value = raw.value ? new Display(raw.value) : null;
-    this.displays = Object.freeze((raw.displays ?? []).map((d) => new Display(d)));
+    this.value = raw.value ? new Display(raw.value, buffers) : null;
+    this.displays = Object.freeze((raw.displays ?? []).map((d) => new Display(d, buffers)));
     this.displaysTruncated = Boolean(raw.displaysTruncated);
     this.peakMemoryBytes = raw.peakMemoryBytes;
     Object.freeze(this);
@@ -539,9 +526,10 @@ function callOf(ev, handlers) {
   };
 }
 
+// A host call's answer: its bytes, or none, which the program sees as no answer.
 function rawAnswer(out) {
-  if (out === null || out === undefined) return { kind: "raw", responseB64: null };
-  return { kind: "raw", responseB64: toBuffer(out).toString("base64") };
+  if (out === null || out === undefined) return { kind: "raw" };
+  return { kind: "raw", bytes: toBuffer(out) };
 }
 
 // A tool's value as its answer. Any exception reading it raises, a getter, a proxy's trap, or a
@@ -562,7 +550,7 @@ function outputCallback(ev, handlers) {
   if (!cb) return null;
   const chunk = Object.freeze({
     stream: ev.stream,
-    data: fromBase64(ev.bytesB64),
+    data: wholeBuffer(ev.buffers[ev.bytes]),
     truncated: Boolean(ev.truncated),
   });
   return () => cb(chunk);
@@ -575,7 +563,7 @@ function faultOf(kind, message) {
     case "file":
       return { kind, error: { errno: "Io", message, is_fault: true } };
     case "raw":
-      return { kind, responseB64: null };
+      return { kind };
     default:
       return { kind, error: { kind: "fault", message } };
   }
@@ -585,12 +573,17 @@ function faultOf(kind, message) {
 // answer holds as its own, and no `toJSON` of any prototype, so a change to `Object.prototype`
 // can neither add to an answer nor turn a denial into an allowing. Each lone surrogate is made
 // U+FFFD, as a string reaches the addon in any other way, and a value the walk cannot write
-// fails the call it answers.
+// fails the call it answers. A read's bytes, and a host call's, go beside the text, as Buffers.
+// The addon copies them as soon as this returns. Their memory was there when they were checked,
+// and an async call may have waited since, so it is looked at once more.
 function wire(answer) {
+  const bytes = ownValue(answer, "bytes") ?? ownValue(ownValue(answer, "reply"), "Bytes");
   try {
-    return jsonText(answer, "the answer", true);
+    if (!Buffer.isBuffer(bytes)) return { text: jsonText(answer, "the answer", true), bytes: undefined };
+    return { text: "", bytes: toBuffer(bytes) };
   } catch (err) {
-    return jsonText(faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`), "the answer", true);
+    const fault = faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`);
+    return { text: jsonText(fault, "the answer", true), bytes: undefined };
   }
 }
 
@@ -610,7 +603,7 @@ function serveSync(ev, handlers) {
     }
     case "raw":
       try {
-        const out = handlers.onHostCall(fromBase64(ev.requestB64));
+        const out = handlers.onHostCall(wholeBuffer(ev.buffers[ev.request]));
         return dropped(out) ? rawAnswer(null) : rawAnswer(out);
       } catch {
         return rawAnswer(null);
@@ -648,10 +641,13 @@ function serveSync(ev, handlers) {
   }
 }
 
-// How long a mount's call that a stop cut short, or a close a stop or a leave makes, is awaited.
-// A call that has not settled by then never may, so its mount is called no more: a second call
-// beside one still in flight would ask the mount twice at once.
+// How long a mount's call that a stop cut short, and the closes the stop makes after it, are
+// awaited, all together. A call that has not settled by then never may, so its mount is called no
+// more: a second call beside one still in flight would ask the mount twice at once.
 const GRACE_MS = 1000;
+// How long each call is awaited at the least, so a mount that settles its calls still closes its
+// files after another mount took the whole grace.
+const LEAST_GRACE_MS = 20;
 // The grace a check gives in its place, or null for the library's own.
 let testGraceMs = null;
 
@@ -673,13 +669,16 @@ function cutOff(ev) {
   return { errno: "Io", message: `the mount at ${ev.mount} is called no more, since a call of its never settled`, is_fault: true };
 }
 
-// Wait for `pending` for at most the grace: true if it settled by then. Its rejection, then or
-// later, is caught here, so it never fires as an unhandled one.
-function settlesInGrace(pending) {
+// Wait for `pending` for at most what is left of the grace: true if it settled by then. The first
+// wait of a stop starts the grace, and `handlers` keeps its end for those that follow. Its
+// rejection, then or later, is caught here, so it never fires as an unhandled one.
+function settlesInGrace(pending, handlers) {
+  const now = performance.now();
+  handlers.graceEnd ??= now + (testGraceMs ?? GRACE_MS);
   let timer = null;
   const settled = pending.then(() => true, () => true);
   const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(false), testGraceMs ?? GRACE_MS);
+    timer = setTimeout(() => resolve(false), Math.max(handlers.graceEnd - now, LEAST_GRACE_MS));
   });
   return Promise.race([settled, late]).finally(() => clearTimeout(timer));
 }
@@ -717,7 +716,7 @@ function race(work, signal, limitMs) {
   // A call that comes once the signal has aborted is cancelled before the caller's code is
   // asked, so nothing reaches a mount after a cancel, and no call of it is left running beside
   // the next.
-  if (signal?.aborted) return Promise.resolve(record({ stopped: "cancelled", pending: Promise.resolve() }));
+  if (signal?.aborted) return Promise.resolve(record({ stopped: "cancelled", pending: Promise.resolve(), unasked: true }));
   const pending = Promise.resolve().then(work);
   const racers = [pending.then((value) => record({ value }))];
   let timer = null;
@@ -753,10 +752,28 @@ function race(work, signal, limitMs) {
   });
 }
 
+// Resolves once `ms` have passed, or once the signal aborts. A timer that ends a little early is
+// waited out by the program's next step.
+function slept(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, Math.min(ms, TIMER_MAX_MS));
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 // The answer to an event off the JavaScript thread's step, awaiting the caller's functions within
 // the time the run gives the event. A gate or a tool stopped early is answered with how it
 // stopped and the work it left running.
 async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
+  // A program that goes on makes closes that keep nothing too. The grace of a stop to come starts
+  // at the stop.
+  if (!keepsNothing(ev)) handlers.graceEnd = undefined;
   switch (ev.kind) {
     case "output": {
       const deliver = outputCallback(ev, handlers);
@@ -772,11 +789,17 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
     }
     case "raw":
       try {
-        const out = await race(() => handlers.onHostCall(fromBase64(ev.requestB64)), signal, limitMs);
+        const out = await race(() => handlers.onHostCall(wholeBuffer(ev.buffers[ev.request])), signal, limitMs);
+        // A program told there is no host would go on for what is left of its time.
+        if (out.stopped === "timeout") return { kind: "timeout" };
         return rawAnswer(out.stopped ? null : out.value);
       } catch {
         return rawAnswer(null);
       }
+    // A program that sleeps holds none of the threads that step programs.
+    case "sleep":
+      await slept(ev.ms, signal);
+      return { kind: "sleep" };
     case "file": {
       const adapter = handlers.served.get(ev.mount);
       if (unsettled.has(adapter)) return { kind: "file", error: cutOff(ev) };
@@ -785,15 +808,24 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
         // for the grace alone.
         if (keepsNothing(ev)) {
           const pending = Promise.resolve().then(() => adapter.dispatchAsync(ev.request));
-          if (!(await settlesInGrace(pending))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
+          if (!(await settlesInGrace(pending, handlers))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
           return { kind: "file", reply: await pending };
         }
-        const out = await race(() => adapter.dispatchAsync(ev.request), fileSignal, limitMs);
+        const stop = { now: false, cut: false };
+        const out = await race(() => adapter.dispatchAsync(ev.request, stop), fileSignal, limitMs);
+        if (out.unasked) return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         if (out.stopped) {
           // The stop's closes come next, and the mount is never asked twice at once, so the
-          // call the stop cut short is awaited first, for the grace at most.
-          if (!(await settlesInGrace(out.pending))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
-          return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
+          // call the stop cut short is awaited first, for the grace at most. One that settles is
+          // answered with what the mount said, so the record names what the mount took.
+          stop.now = true;
+          const settled = await settlesInGrace(out.pending, handlers);
+          const error = settled ? null : leftUnsettled(adapter, ev, handlers);
+          // The wait ends a little before the run's own time does. A call with no answer of the
+          // mount's to give stops the run there, since a program given an errno would go on for
+          // what is left, and could end by itself.
+          if (out.stopped === "timeout" && (!settled || stop.cut)) return { kind: "timeout" };
+          return settled ? { kind: "file", reply: await out.pending } : { kind: "file", error };
         }
         return { kind: "file", reply: out.value };
       } catch (err) {
@@ -828,7 +860,7 @@ function driveSync(stepper, handlers, step = () => stepper.stepSync(), signal = 
   for (;;) {
     if (signal?.aborted) cancel();
     const ev = rethrow(step);
-    if (ev.kind === "done") return new Completed(ev.result);
+    if (ev.kind === "done") return new Completed(ev.result, ev.buffers);
     const answer = serveSync(ev, handlers);
     if (answer !== null) rethrow(() => answerWith(stepper, handlers, ev.kind, wire(answer)));
   }
@@ -836,13 +868,13 @@ function driveSync(stepper, handlers, step = () => stepper.stepSync(), signal = 
 
 // Answer an event. A session's handlers name the function that serves its mounts if the answer
 // gives the turn up, as a panic in the addon does, so its files are still closed there.
-function answerWith(stepper, handlers, kind, wired) {
-  return handlers.serveClosing ? stepper.answer(kind, wired, handlers.serveClosing) : stepper.answer(kind, wired);
+function answerWith(stepper, handlers, kind, { text, bytes }, serve = handlers.serveClosing) {
+  return serve ? stepper.answer(kind, text, bytes, serve) : stepper.answer(kind, text, bytes);
 }
 
 async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal) {
   const onAbort = () => cancel();
-  const running = stepper.runningCalls();
+  let started = false;
   if (signal) {
     if (signal.aborted) cancel();
     else signal.addEventListener("abort", onAbort, { once: true });
@@ -854,8 +886,12 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
         ev = await stepper.stepAsync();
       } catch (err) {
         throw normalizeError(err);
+      } finally {
+        // A run starts in its first step, where its module is compiled.
+        if (!started) sayCacheWarning();
+        started = true;
       }
-      if (ev.kind === "done") return new Completed(withLateFaults(ev.result, handlers));
+      if (ev.kind === "done") return new Completed(withLateFaults(ev.result, handlers), ev.buffers);
       const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
       // An answer this package built; `pending` is read as its own, never from a prototype.
@@ -867,12 +903,15 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
       // before the error is raised, as a leave's are.
       const closes = handlers.serveClosing ? closesLater(handlers) : null;
       try {
-        rethrow(() => (closes ? stepper.answer(ev.kind, wire(rest), closes.serve) : stepper.answer(ev.kind, wire(rest))));
+        rethrow(() => answerWith(stepper, handlers, ev.kind, wire(rest), closes?.serve));
       } catch (err) {
         await closes?.made();
         throw err;
       }
-      if (pending) pending.then(() => running.ended(), () => running.ended());
+      if (pending) {
+        const running = stepper.runningCalls();
+        pending.then(() => running.ended(), () => running.ended());
+      }
     }
   } finally {
     if (signal) signal.removeEventListener("abort", onAbort);
@@ -897,7 +936,8 @@ function leaveRun(stepper, handlers, serve = (ev) => wire(serveSync(ev, handlers
 // time, each awaited before the next, so the mount is never asked twice at once, and the
 // caller's promise settles only after the last. A close that fails is let go, since the call
 // has no result to hold it, and its rejection is caught, so it never fires as an unhandled one.
-// A close that has not settled within the grace leaves its mount called no more.
+// The closes share one grace, and a close that has not settled by its end leaves its mount called
+// no more.
 function closesLater(handlers) {
   const kept = [];
   return {
@@ -906,11 +946,12 @@ function closesLater(handlers) {
       return wire({ kind: "file", reply: "Unit" });
     },
     async made() {
+      handlers.graceEnd = undefined;
       for (const ev of kept.splice(0)) {
         const adapter = handlers.served.get(ev.mount);
         if (unsettled.has(adapter)) continue;
         const pending = Promise.resolve().then(() => adapter.dispatchAsync(ev.request));
-        if (!(await settlesInGrace(pending))) unsettled.add(adapter);
+        if (!(await settlesInGrace(pending, handlers))) unsettled.add(adapter);
       }
     },
   };
@@ -943,9 +984,11 @@ function withSignal(options, what) {
 
 function checkSignal(signal) {
   if (signal === undefined || signal === null) return null;
-  if (typeof signal.aborted !== "boolean" || typeof signal.addEventListener !== "function") {
-    throw invalid("signal must be an AbortSignal");
-  }
+  const isSignal = reading(
+    "signal",
+    () => typeof signal.aborted === "boolean" && typeof signal.addEventListener === "function"
+  );
+  if (!isSignal) throw invalid("signal must be an AbortSignal");
   return signal;
 }
 
@@ -988,6 +1031,11 @@ class Snapshot {
   }
 }
 
+// Let go of what the run's or the session's mounts hold for the program, whatever ended it.
+function endAll(handlers) {
+  for (const adapter of handlers.served.values()) adapter.end();
+}
+
 // One live instance of a catalog program, kept across turns.
 class Session {
   constructor(nativeSession, handlers, maker) {
@@ -996,6 +1044,32 @@ class Session {
     this._maker = maker;
     // Aborted at a close, so a turn's wait on the caller's gate or tool ends with it.
     this._closing = new AbortController();
+    const [idleMs, lifetimeMs] = nativeSession.boundsMs;
+    this._idleMs = idleMs ?? Infinity;
+    this._lifeEnd = performance.now() + (lifetimeMs ?? Infinity);
+    this._watch = null;
+    // Whether a turn is under way, whose file calls the mounts still answer.
+    this._inTurn = false;
+    this._watchBounds();
+  }
+
+  // Look at the session when its idle time or its lifetime is over, since a session that ends by
+  // itself tells no one, and what the program's open files hold on the caller's mounts is this
+  // process's memory. The timer keeps neither the process nor the session alive.
+  _watchBounds() {
+    if (this._watch !== null) clearTimeout(this._watch);
+    this._watch = null;
+    const left = Math.min(this._lifeEnd - performance.now(), this._idleMs);
+    if (this._handlers.served.size === 0 || left === Infinity) return;
+    const held = new WeakRef(this);
+    // A timer holds at most 2^31 - 1 milliseconds. One that fires before the end is set again.
+    const wait = Math.min(Math.max(Math.ceil(left), 0) + 1, TIMER_MAX_MS);
+    this._watch = setTimeout(() => {
+      const session = held.deref();
+      // A turn looks for itself as it ends.
+      if (session !== undefined && !session._inTurn) session._look();
+    }, wait);
+    this._watch.unref();
   }
 
   get program() {
@@ -1015,18 +1089,28 @@ class Session {
 
   // Why the session ended, or null while it lives. Each way of learning of an ending comes
   // here, so whatever the ending, the bytes staged for the program's open files are let go of
-  // at once.
+  // at once, or as the turn under way ends, since the turn still hands them over.
   _ended() {
     const reason = this._native.endedReason ?? null;
-    if (reason !== null) for (const adapter of this._handlers.served.values()) adapter.end();
+    if (reason !== null && !this._inTurn) {
+      clearTimeout(this._watch);
+      endAll(this._handlers);
+    }
     return reason;
+  }
+
+  // What a turn or a snapshot does last: let go of an ended session's files, or watch one that
+  // is idle from now.
+  _look() {
+    if (this._ended() === null) this._watchBounds();
   }
 
   _start(code, options) {
     if (typeof code !== "string") throw invalid("run takes the code, a string");
     if (!code.isWellFormed()) throw invalid("the code holds a lone surrogate, which is not text");
-    const { native, handlers } = prepareTurn(options, this._handlers);
-    rethrow(() => this._native.startTurn(code, native));
+    const { native, bytes, handlers } = prepareTurn(options, this._handlers);
+    rethrow(() => this._native.startTurn(code, native, bytes));
+    this._inTurn = true;
     handlers.serveClosing = (ev) => wire(serveSync(ev, handlers));
     return handlers;
   }
@@ -1054,7 +1138,8 @@ class Session {
       this._abandon(handlers.serveClosing);
       throw err;
     } finally {
-      this._ended();
+      this._inTurn = false;
+      this._look();
     }
   }
 
@@ -1073,7 +1158,8 @@ class Session {
       throw err;
     } finally {
       either.release();
-      this._ended();
+      this._inTurn = false;
+      this._look();
     }
   }
 
@@ -1088,7 +1174,7 @@ class Session {
     try {
       return new Snapshot(rethrow(() => this._native.snapshot()), this._maker);
     } finally {
-      this._ended();
+      this._look();
     }
   }
 
@@ -1115,7 +1201,7 @@ if (typeof Symbol.dispose === "symbol") {
 
 // The catalog file a check names under the test key, read only from the options' own keys.
 function ownTestCatalog(options) {
-  const path = ownValue(options, TEST_CATALOG);
+  const path = reading("a test catalog", () => ownValue(options, TEST_CATALOG));
   if (path !== undefined && path !== null && typeof path !== "string") {
     throw invalid("a test catalog is a file's path");
   }
@@ -1131,19 +1217,39 @@ function checkWasiverseOptions(options) {
   return o;
 }
 
-function readWasm(wasm) {
-  if (typeof wasm === "string") {
-    // A file that cannot be read is refused as a catalog file that cannot be read is, with the
-    // library's code, and the system's error kept as its cause.
-    try {
-      return fs.readFileSync(wasm);
-    } catch (err) {
-      throw Object.assign(invalid(`cannot read the WebAssembly file ${wasm}: ${errorMessageOf(err)}`, Error), { cause: err });
+// The bytes of a module of the caller's own, or its path, as it is. A blocking call reads the
+// bytes where they are, so those another thread could change meanwhile are copied first.
+function moduleOf(wasm) {
+  if (typeof wasm === "string") return wasm;
+  return reading("wasm", () => {
+    if (isBytes(wasm)) {
+      const bytes = toBuffer(wasm);
+      return types.isSharedArrayBuffer(viewRange(bytes).buffer) ? copyOfView(bytes) : bytes;
     }
-  }
-  if (Buffer.isBuffer(wasm) || wasm instanceof Uint8Array) return toBuffer(wasm);
-  throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
+    throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
+  });
 }
+
+// How a file the caller names is opened. A terminal there must not become this process's own.
+const READ_NAMED = { flag: fs.constants.O_RDONLY | (fs.constants.O_NOCTTY ?? 0) };
+
+// The bytes of the module in the file `file`.
+function readWasm(file) {
+  try {
+    return fs.readFileSync(file, READ_NAMED);
+  } catch (err) {
+    throw unreadWasm(file, err);
+  }
+}
+
+// A file that cannot be read is refused as a catalog file that cannot be read is, with the
+// library's code, and the system's error kept as its cause.
+function unreadWasm(file, err) {
+  return Object.assign(invalid(`cannot read the WebAssembly file ${file}: ${errorMessageOf(err)}`, Error), { cause: err });
+}
+
+// The code of a run whose first step could not read its module's file.
+const WASM_UNREAD = "ERR_WASIVERSE_WASM_FILE";
 
 // A package, whose text is the one line the front door gives it, as in
 // `scikit-learn 1.7.2 (import sklearn)`.
@@ -1174,7 +1280,7 @@ class Wasiverse {
 
   // Fetch each named catalog program once, checking every file against its pin.
   async download(names, options) {
-    if (!isStrings(names)) throw invalid("download takes an array of program names");
+    const programs = checkStrings(names, "download's names", "download takes an array of program names");
     const o = ownOptions(options, OPTIONS_NAMES.download);
     checkKeys(o, "download");
     const fromDir = o.fromDir ?? null;
@@ -1182,25 +1288,31 @@ class Wasiverse {
       throw invalid("fromDir must be a folder's path");
     }
     try {
-      return await this._native.download(names, fromDir);
+      return await this._native.download(programs, fromDir);
     } catch (err) {
       throw normalizeError(err);
     }
   }
 
-  _start(program, args, options) {
+  // A run, and what answers its events. Every option is read here. With `later`, for an async
+  // call, the run starts in its first step, off this thread, so reading a large input and
+  // compiling a module never hold the event loop.
+  _start(program, args, options, later = false) {
     checkName(program, "run");
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.run);
-    const { native, handlers } = prepareOptions(rest, "run");
-    const stepper = rethrow(() => this._native.start(program, checkArgs(args), native, image));
-    return { stepper, handlers };
+    const { native, bytes, handlers } = prepareOptions(rest, "run");
+    const list = checkArgs(args);
+    const start = later ? "startLater" : "start";
+    return { stepper: rethrow(() => this._native[start](program, list, native, bytes, image)), handlers };
   }
 
-  _startWasm(wasm, args, options) {
-    const bytes = readWasm(wasm);
-    const { native, handlers } = prepareOptions(options, "wasm");
-    const stepper = rethrow(() => this._native.startWasm(bytes, checkArgs(args), native));
-    return { stepper, handlers };
+  _startWasm(wasm, args, options, later = false) {
+    const given = moduleOf(wasm);
+    const module = typeof given === "string" && !later ? readWasm(given) : given;
+    const { native, bytes, handlers } = prepareOptions(options, "wasm");
+    const list = checkArgs(args);
+    const start = later ? "startWasmLater" : "startWasm";
+    return { stepper: rethrow(() => this._native[start](module, list, native, bytes)), handlers };
   }
 
   // Start a run with `start`, step it to its end on this thread, and close it.
@@ -1214,6 +1326,7 @@ class Wasiverse {
       throw err;
     } finally {
       stepper.close();
+      endAll(handlers);
     }
   }
 
@@ -1230,6 +1343,7 @@ class Wasiverse {
       throw err;
     } finally {
       stepper.close();
+      endAll(handlers);
     }
   }
 
@@ -1242,7 +1356,7 @@ class Wasiverse {
   }
 
   async runAsync(program, args, options) {
-    return this._runAsync(options, OPTIONS_NAMES.run, (o) => this._start(program, args, o));
+    return this._runAsync(options, OPTIONS_NAMES.run, (o) => this._start(program, args, o, true));
   }
 
   // Run a WebAssembly module of the caller's own; `args` is the list it sees, its name first.
@@ -1252,15 +1366,21 @@ class Wasiverse {
   }
 
   async runWasmAsync(wasm, args, options) {
-    return this._runAsync(options, OPTIONS_NAMES.wasm, (o) => this._startWasm(wasm, args, o));
+    try {
+      return await this._runAsync(options, OPTIONS_NAMES.wasm, (o) => this._startWasm(wasm, args, o, true));
+    } catch (err) {
+      if (err?.code !== WASM_UNREAD) throw err;
+      // Node's own error for the file, which the refusal gives in its words and as its cause.
+      throw unreadWasm(wasm, await fs.promises.readFile(wasm, READ_NAMED).then(() => err, (why) => why));
+    }
   }
 
   // Open a session of a downloaded catalog program by name or alias.
   openSession(program, options) {
     checkName(program, "openSession");
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
-    const { native, handlers } = prepareOptions(rest, "session");
-    const session = rethrow(() => this._native.openSession(program, native, image));
+    const { native, bytes, handlers } = prepareOptions(rest, "session");
+    const session = rethrow(() => this._native.openSession(program, native, bytes, image));
     return new Session(session, handlers, this);
   }
 
@@ -1280,14 +1400,14 @@ class Wasiverse {
     }
     if (given.packages !== undefined) {
       const list = given.packages;
-      if (list !== null && !isStrings(list)) throw invalid("packages must be an array of strings, or null");
-      what.packages = list === null ? null : [...list];
+      const wrong = "packages must be an array of strings, or null";
+      what.packages = list === null ? null : checkStrings(list, "packages", wrong);
     }
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
-    const { native } = prepareOptions(rest, "session", "a snapshot");
+    const { native, bytes } = prepareOptions(rest, "session", "a snapshot");
     const whatText = withinOneString(() => jsonText(what, "makeSnapshot's source"), "makeSnapshot's source");
     return new Snapshot(
-      rethrow(() => this._native.makeSnapshot(program, whatText, native, image)),
+      rethrow(() => this._native.makeSnapshot(program, whatText, native, bytes, image)),
       this
     );
   }
@@ -1353,15 +1473,8 @@ module.exports = {
   stats: () => front().stats(),
 };
 
-// A limit of a check's own on the characters a run sends as one string, and a grace of its own,
-// so a check of a call that never settles waits less than the library's second.
-Object.defineProperty(module.exports, TEST_SENDABLE_CHARS, {
-  set(chars) {
-    if (chars !== null) needTestSwitches("test limit on the text sent");
-    testSendableChars = chars;
-  },
-});
-
+// A grace of a check's own, so a check of a call that never settles waits less than the library's
+// second.
 Object.defineProperty(module.exports, TEST_GRACE_MS, {
   set(ms) {
     if (ms !== null) needTestSwitches("test grace");

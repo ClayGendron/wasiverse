@@ -16,12 +16,15 @@ use crate::tools::ToolHost;
 use crate::tools::{Gate, Tool};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
+use wasiverse_core::error::CoreError;
 use wasiverse_core::grants::GrantJudgeContext;
+use wasiverse_core::platform;
+use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
 use wasiverse_store::ArtifactStore;
 use wasiverse_wasi_p1::{
     Errno, FsError, FsReply, FsRequest, MAX_NAME_BYTES, MAX_PATH_BYTES, MemFs, MountBackend,
@@ -49,6 +52,13 @@ pub(crate) struct ProviderTable {
 impl ProviderTable {
     pub(crate) fn path_of(&self, id: u32) -> Option<&str> {
         self.by_id.get(&id).map(|(path, _)| path.as_str())
+    }
+
+    /// Whether the open files of the mount `id` are copies that only the program changes.
+    pub(crate) fn copies_open_files(&self, id: u32) -> bool {
+        self.by_id
+            .get(&id)
+            .is_some_and(|(_, provider)| provider.copies_open_files())
     }
 
     fn provider_at(&self, path: &str) -> Option<&Arc<dyn HandleFileProvider>> {
@@ -92,30 +102,95 @@ impl ProviderTable {
         )
     }
 
-    /// Serve `request` with the mount at `path`, or `None` when no mount the caller serves is
-    /// there. A mount that panicked is not called. A panic in this call marks the mount and
-    /// goes on to the caller.
-    pub(crate) fn serve(&self, path: &str, request: FsRequest) -> Option<Result<FsReply, FsError>> {
-        let provider = self.provider_at(path)?;
-        if self.called_no_more(path) {
-            return Some(Err(Self::refusal(path)));
-        }
-        let served = std::panic::catch_unwind(AssertUnwindSafe(|| provider.serve(request)));
-        Some(served.unwrap_or_else(|panic| {
-            self.mark_panicked(path);
-            std::panic::resume_unwind(panic)
-        }))
-    }
-
-    /// [`Self::serve`], where a panic in the call is caught there: the mount is marked, and the
-    /// call fails with EIO.
-    pub(crate) fn serve_caught(
+    /// Serve `request` with the mount at `path`. A call to a path no mount of the caller's is at
+    /// fails with ENOSYS, and one to a mount that panicked fails without reaching it. A panic
+    /// in this call is caught here and marks the mount.
+    pub(crate) fn serve(
         &self,
         path: &str,
         request: FsRequest,
-    ) -> Option<Result<FsReply, FsError>> {
-        std::panic::catch_unwind(AssertUnwindSafe(|| self.serve(path, request)))
-            .unwrap_or_else(|_| Some(Err(FsError::errno(Errno::Io))))
+    ) -> Result<Result<FsReply, FsError>, MountPanic> {
+        let Some(provider) = self.provider_at(path) else {
+            return Ok(Err(FsError::errno(Errno::NoSys)));
+        };
+        if self.called_no_more(path) {
+            return Ok(Err(Self::refusal(path)));
+        }
+        let keeps_nothing = matches!(request, FsRequest::Close { commit: false, .. });
+        std::panic::catch_unwind(AssertUnwindSafe(|| provider.serve(request))).map_err(|payload| {
+            let panic = MountPanic {
+                mount: path.to_string(),
+                payload,
+                keeps_nothing,
+            };
+            if !panic.caller_left() {
+                self.mark_panicked(path);
+            }
+            panic
+        })
+    }
+
+    /// [`Self::serve`] for a caller that is letting a run or a session go, where a panic changes
+    /// nothing but the call, which fails.
+    pub(crate) fn serve_caught(&self, path: &str, request: FsRequest) -> Result<FsReply, FsError> {
+        self.serve(path, request)
+            .unwrap_or_else(|panic| Err(panic.answer()))
+    }
+}
+
+/// What a binding unwinds with out of a mount's call when its own caller left in it, by an
+/// interrupt, say. No code failed, so the mount is called again, to close its files, and what
+/// the binding put here goes on to it.
+pub struct CallerLeft(pub Box<dyn std::any::Any + Send>);
+
+/// The panic of a mount the caller serves, caught where the mount was called, so the other
+/// mounts are told to let their files go before the caller learns of it.
+#[derive(Debug)]
+pub(crate) struct MountPanic {
+    mount: String,
+    payload: Box<dyn std::any::Any + Send>,
+    /// The call was a close with no commit.
+    keeps_nothing: bool,
+}
+
+impl MountPanic {
+    fn caller_left(&self) -> bool {
+        self.payload.is::<CallerLeft>()
+    }
+
+    /// What the program's call is answered with. A caller that left never answered it, as one
+    /// that gives its event up, so the file it was for is closed next with no commit. A close
+    /// that was one already reached the mount, and is not made again.
+    pub(crate) fn answer(&self) -> FsError {
+        FsError::errno(if self.caller_left() && !self.keeps_nothing {
+            Errno::Canceled
+        } else {
+            Errno::Io
+        })
+    }
+
+    /// The error the caller of the run or the session gets, once every other file is let go
+    /// of. A binding whose own caller left gets back what it unwound with.
+    pub(crate) fn into_error(self) -> Error {
+        if self.caller_left() {
+            self.resume()
+        }
+        let said = match self.payload.downcast_ref::<&str>() {
+            Some(text) => (*text).to_string(),
+            None => match self.payload.downcast_ref::<String>() {
+                Some(text) => text.clone(),
+                None => "with no message".to_string(),
+            },
+        };
+        Error::from_core(CoreError::MountPanicked {
+            mount: self.mount,
+            said,
+        })
+    }
+
+    /// Let the panic go on, where the caller's call gives no error.
+    pub(crate) fn resume(self) -> ! {
+        std::panic::resume_unwind(self.payload)
     }
 }
 
@@ -140,6 +215,18 @@ pub(crate) fn mounts(
     owned_mounts(mounts.to_vec(), staged_bytes)
 }
 
+/// The error of mount `i`, whose archive `path` could not be read. A process with as many files
+/// open as it may is no fault of the archive's, and passes once some are closed.
+fn unopened_zip(i: usize, path: &Path, e: &FsError) -> Error {
+    let mount = format!("mounts[{i}]: {}", path.display());
+    match e.errno {
+        Errno::Mfile | Errno::Nfile => {
+            Error::from_core(CoreError::Io(platform::out_of_files(mount)))
+        }
+        _ => invalid(format!("{mount}: {}", e.message)),
+    }
+}
+
 /// The engine's mounts, as [`mounts`] gives them, from mounts the caller no longer needs. A
 /// memory mount's files move into the engine, so a run holds no second copy of them.
 pub(crate) fn owned_mounts(
@@ -147,6 +234,8 @@ pub(crate) fn owned_mounts(
     staged_bytes: usize,
 ) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
     let budget = StagedByteBudget::new(staged_bytes);
+    // A program's writes to a memory mount take no room from the files of an archive.
+    let zip_budget = StagedByteBudget::new(staged_bytes);
     let mut specs = Vec::with_capacity(mounts.len());
     let mut table = ProviderTable::default();
     for (i, m) in mounts.into_iter().enumerate() {
@@ -162,10 +251,8 @@ pub(crate) fn owned_mounts(
                 MountBackend::Inline(mem.into_arc())
             }
             MountSource::Zip(path) => {
-                let bytes = std::fs::read(&path)
-                    .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
-                let zip = ZipFs::from_bytes_with_budget(bytes, budget.clone())
-                    .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
+                let zip = ZipFs::from_host_path(&path, zip_budget.clone())
+                    .map_err(|e| unopened_zip(i, &path, &e))?;
                 MountBackend::Inline(zip.into_arc())
             }
             MountSource::Provider(provider) => {
@@ -337,25 +424,12 @@ impl PythonOptions<'_> {
 /// Refuse local imports for a Python in the store whose start step cannot take them: the store's
 /// files, not the caller's argument, are what fall short.
 fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<(), Error> {
-    // The MANIFEST is a file of the store like any other: its bytes are read once and checked
-    // against its pin before a word of them is trusted.
     // A set with no MANIFEST names no feature.
-    let text = match entry.file_by_role("manifest") {
-        Some(file) if store.local_path_for(entry, file).exists() => Some(
-            store
-                .read_verified(entry, file)
-                .map_err(Error::from_store)?,
-        ),
-        _ => None,
-    };
-    let named = text
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .is_some_and(|text| {
-            text.lines().any(|line| {
-                let mut words = line.split_whitespace();
-                words.next() == Some("x-host-features") && words.any(|w| w == "local-imports")
-            })
-        });
+    let text = crate::listing::manifest_text(store, entry)?;
+    let named = text.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("x-host-features") && words.any(|w| w == "local-imports")
+    });
     if named {
         return Ok(());
     }
@@ -943,10 +1017,30 @@ pub(crate) fn pre_copy_cap(
 /// it compiles it. The size of `wasm` is checked here, on every call, since it costs nothing.
 /// The rest are checked only when the file is about to be compiled: one compiled before
 /// compiles nothing.
-pub(crate) fn compile_limits(
-    wasm: &[u8],
+pub(crate) fn compile_limits(wasm: &[u8], opts: &RunOptions) -> Result<WasmLimits, Error> {
+    let limits = positive_limits(opts)?;
+    let size = WasmLimits {
+        max_function_cost: None,
+        ..limits
+    };
+    check_wasm_limits(wasm, &size).map_err(crate::options::invalid)?;
+    Ok(limits)
+}
+
+/// The compile limits of `opts` for a run of a program of `store`, which holds the programs of
+/// a catalog other than the built-in one to them when it compiles one. A limit that is not
+/// positive is refused for such a catalog alone: the built-in one's programs are held to none.
+pub(crate) fn program_limits(
+    store: &ArtifactStore,
     opts: &RunOptions,
-) -> Result<wasiverse_core::wasm_limits::WasmLimits, Error> {
+) -> Result<WasmLimits, Error> {
+    match positive_limits(opts) {
+        Err(_) if store.has_built_in_catalog() => Ok(WasmLimits::default()),
+        limits => limits,
+    }
+}
+
+fn positive_limits(opts: &RunOptions) -> Result<WasmLimits, Error> {
     let positive = |name: &str| {
         crate::options::invalid(format!("{name} must be positive, or None for no limit"))
     };
@@ -956,16 +1050,10 @@ pub(crate) fn compile_limits(
     if opts.max_wasm_function_cost == Some(0) {
         return Err(positive("max_wasm_function_cost"));
     }
-    let limits = wasiverse_core::wasm_limits::WasmLimits {
+    Ok(WasmLimits {
         max_bytes: opts.max_wasm_bytes,
         max_function_cost: opts.max_wasm_function_cost,
-    };
-    let size = wasiverse_core::wasm_limits::WasmLimits {
-        max_function_cost: None,
-        ..limits
-    };
-    wasiverse_core::wasm_limits::check_wasm_limits(wasm, &size).map_err(crate::options::invalid)?;
-    Ok(limits)
+    })
 }
 
 /// A run's options, lowered for the engine, until the module is prepared.
@@ -1112,8 +1200,11 @@ mod tests {
         table.by_id.insert(2, ("/good".into(), good.clone()));
         let copy = table.clone();
         let sync = |id| FsRequest::sync(id, 1, false);
-        let caught = std::panic::catch_unwind(AssertUnwindSafe(|| table.serve("/bad", sync(1))));
-        assert!(caught.is_err(), "the panic goes on to the caller");
+        let caught = table.serve("/bad", sync(1)).unwrap_err();
+        assert_eq!(
+            caught.into_error().to_string(),
+            "the provider of the mount at /bad panicked: this mount panics"
+        );
         assert!(
             copy.called_no_more("/bad"),
             "every copy of the table sees the mark"
@@ -1126,14 +1217,13 @@ mod tests {
         assert!(
             table
                 .serve_caught("/bad", FsRequest::close(1, 1, false))
-                .unwrap()
                 .is_err()
         );
         assert_eq!(bad.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(!copy.called_no_more("/good"));
         assert!(matches!(
             copy.serve("/good", sync(2)),
-            Some(Ok(FsReply::Unit))
+            Ok(Ok(FsReply::Unit))
         ));
         assert_eq!(good.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }

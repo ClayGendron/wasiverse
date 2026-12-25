@@ -242,7 +242,8 @@ fn items(code: &str) -> Vec<Item> {
                             matches!(
                                 *w,
                                 "fn" | "impl" | "struct" | "enum" | "trait" | "mod" | "union"
-                            ) || w.starts_with("macro_rules!")
+                            ) || w.starts_with("impl<")
+                                || w.starts_with("macro_rules!")
                         });
                     let valued = words
                         .iter()
@@ -526,7 +527,7 @@ fn render(module: &Module, item: &Item, out: &mut String) {
             }
             "trait" => {
                 for member in items(body) {
-                    let _ = writeln!(out, "    {}", member.head);
+                    let _ = writeln!(out, "    {}{}", kept_attributes(&member), member.head);
                 }
             }
             _ => {}
@@ -557,13 +558,7 @@ fn render(module: &Module, item: &Item, out: &mut String) {
                 if declares(&member.head).is_none() {
                     continue;
                 }
-                let attrs: String = member
-                    .attrs
-                    .iter()
-                    .filter(|a| KEPT_ATTRIBUTES.iter().any(|k| a.starts_with(k)))
-                    .map(|a| format!("#[{a}] "))
-                    .collect();
-                methods.push(format!("{attrs}{}", member.head));
+                methods.push(format!("{}{}", kept_attributes(&member), member.head));
             }
         }
     }
@@ -575,6 +570,15 @@ fn render(module: &Module, item: &Item, out: &mut String) {
     for t in traits {
         let _ = writeln!(out, "    {t}");
     }
+}
+
+/// The attributes of `item` that the record keeps, before its head on one line.
+fn kept_attributes(item: &Item) -> String {
+    item.attrs
+        .iter()
+        .filter(|a| KEPT_ATTRIBUTES.iter().any(|k| a.starts_with(k)))
+        .map(|a| format!("#[{a}] "))
+        .collect()
 }
 
 /// A declaration with each private field of a tuple struct written `_`, so that the record

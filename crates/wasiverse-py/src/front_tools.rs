@@ -20,7 +20,7 @@ pub(crate) fn tools_from_py(list: Option<Bound<'_, PyList>>) -> PyResult<Vec<Too
     };
     let mut out = Vec::new();
     for item in list.iter() {
-        let d = item.downcast::<PyDict>()?;
+        let d = item.cast::<PyDict>()?;
         let text = |key: &str| -> PyResult<Option<String>> {
             match d.get_item(key)? {
                 Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
@@ -92,7 +92,7 @@ pub(crate) fn call_to_py(py: Python<'_>, d: &Bound<'_, PyDict>, call: &ToolCall)
 }
 
 /// A value the front door read from a frame, as the Python object a tool takes.
-fn value_to_py(py: Python<'_>, v: &Value) -> PyResult<PyObject> {
+fn value_to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
     Ok(match v {
         Value::Null => py.None(),
         Value::Bool(b) => b.into_pyobject(py)?.to_owned().into_any().unbind(),
@@ -139,7 +139,7 @@ fn value_of(v: &Bound<'_, PyAny>, depth: usize) -> Result<Value, String> {
     if v.is_none() {
         return Ok(Value::Null);
     }
-    if let Ok(b) = v.downcast::<PyBool>() {
+    if let Ok(b) = v.cast::<PyBool>() {
         return Ok(Value::Bool(b.is_true()));
     }
     let integer = |i: &Bound<'_, PyAny>| -> Result<Value, String> {
@@ -151,13 +151,13 @@ fn value_of(v: &Bound<'_, PyAny>, depth: usize) -> Result<Value, String> {
     if v.is_instance_of::<PyInt>() {
         return integer(v);
     }
-    if let Ok(f) = v.downcast::<PyFloat>() {
+    if let Ok(f) = v.cast::<PyFloat>() {
         return Ok(Value::Float(f.value()));
     }
-    if let Ok(s) = v.downcast::<PyString>() {
+    if let Ok(s) = v.cast::<PyString>() {
         return Ok(Value::String(s.to_str().map_err(text)?.to_string()));
     }
-    if let Ok(b) = v.downcast::<PyBytes>() {
+    if let Ok(b) = v.cast::<PyBytes>() {
         return Ok(Value::Bytes(b.as_bytes().to_vec()));
     }
     if v.is_instance_of::<PyByteArray>() || v.is_instance_of::<PyMemoryView>() {
@@ -177,10 +177,10 @@ fn value_of(v: &Bound<'_, PyAny>, depth: usize) -> Result<Value, String> {
         }
         return Ok(Value::Array(items));
     }
-    if let Ok(d) = v.downcast::<PyDict>() {
+    if let Ok(d) = v.cast::<PyDict>() {
         let mut pairs = Vec::with_capacity(d.len());
         for (k, i) in d.iter() {
-            let Ok(key) = k.downcast::<PyString>() else {
+            let Ok(key) = k.cast::<PyString>() else {
                 let kind = k.get_type().name().map_err(text)?;
                 return Err(format!("a dict key of type {kind}, not str"));
             };
@@ -278,7 +278,7 @@ pub(crate) fn ended_answer(
 }
 
 /// The record of a run's tool frames, for Python's `ToolRecord`.
-pub(crate) fn record_to_py(py: Python<'_>, record: Option<ToolRecord>) -> PyResult<PyObject> {
+pub(crate) fn record_to_py(py: Python<'_>, record: Option<ToolRecord>) -> PyResult<Py<PyAny>> {
     let Some(r) = record else {
         return Ok(py.None());
     };

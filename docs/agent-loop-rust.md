@@ -6,7 +6,7 @@ In this tutorial you build one loop in Rust, for one conversation about overdue 
 
 This lesson is also written for [Python](agent-loop.md) and [Node and Bun](agent-loop-node.md).
 
-You need Rust 1.97 or later, with wasiverse added by `cargo add wasiverse` and Python downloaded by `wv.download(&["python"])`, as [Your First Run in Rust](first-run-rust.md) shows. This program makes the download call itself, in `main`, so it needs a network connection the first time. Make a project and add two crates.
+You need Rust 1.98 or later, with wasiverse added by `cargo add wasiverse` and Python downloaded by `wv.download(&["python"])`, as [Your First Run in Rust](first-run-rust.md) shows. This program makes the download call itself, in `main`, so it needs a network connection the first time. Make a project and add two crates.
 
 ```sh
 cargo new agent-loop
@@ -199,7 +199,7 @@ fn new_session(wv: &Wasiverse) -> Result<Session, Error> {
 - **The grant** gives the program the invoices, read-only, at `/data`.
 - **The tools and the gate** let the program send reminders, and only the ones your gate allows.
 - **The time limit** stops a turn after 30 seconds on the clock. `None` would lift it.
-- **The fuel** stops a turn after eight billion instructions. Loading pandas takes a little over half of that.
+- **The fuel** stops a turn after eight billion instructions. Loading pandas takes a little over a third of that.
 - **The memory limit** holds the interpreter to 512 MiB.
 - **The output limit** keeps at most 20,000 bytes of each stream, about as much as you would send back to the model in one message.
 

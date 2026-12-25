@@ -202,6 +202,19 @@ fn twelve_single_slot_crash_containment_cases() {
     );
     verify_slot_reusable(&sandbox);
 
+    // The same access once the memory limit refused the program more: it uses the memory it did
+    // not get, as a C program does that never looks at what `malloc` returned.
+    let refused = run(
+        &sandbox,
+        r#"(module (memory (export "memory") 1) (func (export "_start") (drop (memory.grow (i32.const 100))) (drop (i32.load (i32.const 70000)))))"#,
+        RunConfig {
+            max_memory_bytes: Some(1 << 20),
+            ..RunConfig::default()
+        },
+    );
+    assert_eq!(refused.termination, Termination::MemoryLimitExceeded);
+    verify_slot_reusable(&sandbox);
+
     // Case 4: stack overflow via unbounded recursion
     let r4 = run(
         &sandbox,
@@ -676,6 +689,32 @@ fn grant_judge_refuses_cache_and_missing_ancestor_overlap() {
         writable: true,
     };
     assert!(judge_host_grants(&[ok_grant], &ctx).is_ok());
+}
+
+/// A folder that no program may write is looked at only for a grant that can be written, so one
+/// that cannot be looked at stops no other call.
+#[test]
+fn only_a_writable_grant_is_held_against_the_protected_folders() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let ctx = GrantJudgeContext {
+        extra_protected_dirs: vec![("of a test".to_string(), file.join("folder"))],
+        ..GrantJudgeContext::default()
+    };
+    let open = tmp.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    let grant = |writable| HostGrant {
+        host_path: open.clone(),
+        guest_path: "/work".to_string(),
+        writable,
+    };
+    assert!(matches!(
+        judge_host_grants(&[grant(true)], &ctx),
+        Err(CoreError::InvalidGrant(_))
+    ));
+    assert!(judge_host_grants(&[grant(false)], &ctx).is_ok());
+    assert!(judge_host_grants(&[], &ctx).is_ok());
 }
 
 /// A compiled module is native code that a run loads, so no writable grant may reach the engine's
@@ -1358,6 +1397,40 @@ fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
     ));
 }
 
+/// A program that reads past its memory is told of the memory limit when that limit refused it
+/// more, and of its own fault when a higher limit would not have helped.
+#[test]
+fn a_read_past_memory_names_the_limit_only_when_the_limit_refused_more() {
+    let sandbox = on_demand(EpochTicker::manual());
+    let told = |pages: &str, grows: &[u32], max_memory_bytes| {
+        let grows: String = grows
+            .iter()
+            .map(|by| format!("(drop (memory.grow (i32.const {by})))"))
+            .collect();
+        let program = format!(
+            r#"(module (memory (export "memory") {pages})
+                (func (export "_start") {grows} (drop (i32.load (i32.const -4)))))"#
+        );
+        let config = RunConfig {
+            max_memory_bytes,
+            ..RunConfig::default()
+        };
+        run(&sandbox, program, config).termination
+    };
+    let limit = Some(1 << 20);
+    let fault = Termination::Trap("out of bounds memory access".to_string());
+    assert_eq!(told("1", &[100], limit), Termination::MemoryLimitExceeded);
+    assert_eq!(
+        told("1", &[2, 100], limit),
+        Termination::MemoryLimitExceeded
+    );
+    assert_eq!(told("1", &[], limit), fault);
+    // It was refused much, and went on with less.
+    assert_eq!(told("1", &[100, 2], limit), fault);
+    // Its own maximum refused it.
+    assert_eq!(told("1 1", &[1], None), fault);
+}
+
 #[test]
 fn limiter_caps_cumulative_multi_memory_and_table_allocations() {
     let sandbox = on_demand(EpochTicker::manual());
@@ -1921,7 +1994,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
     {
         let eng1 = cached(PoolConfig::on_demand(), cache_dir.clone());
         let (_m1, h1) = eng1
-            .load_or_compile_wasm_file(&wasm_path, Some(&start_hash))
+            .load_or_compile_wasm_file(&wasm_path, Some(&start_hash), || None)
             .unwrap();
         assert_eq!(h1, start_hash);
     }
@@ -1932,7 +2005,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
     std::fs::write(&wasm_path, &benign_wasm).unwrap();
     let eng2 = cached(PoolConfig::on_demand(), cache_dir);
     let (m2, h2) = eng2
-        .load_or_compile_wasm_file(&wasm_path, Some(&start_hash))
+        .load_or_compile_wasm_file(&wasm_path, Some(&start_hash), || None)
         .unwrap();
     assert_eq!(h2, start_hash);
     let pre2 = eng2.prepare_module(&m2, false).unwrap();

@@ -9,9 +9,13 @@ layer records in the run's `FileRecord`, as it records every library's.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import inspect
-from collections.abc import Generator
-from dataclasses import dataclass
+import io
+import threading
+from collections.abc import Callable, Generator
+from dataclasses import dataclass, field
 from typing import Any
 
 from wasiverse._handle_mount import (
@@ -23,6 +27,7 @@ from wasiverse._handle_mount import (
 from wasiverse._handle_mount import (
     _HandleMountAdapter as _HandleMountAdapter,
 )
+from wasiverse._inodes import _Inodes
 from wasiverse._mount_common import (
     _change_returned as _change_returned,
 )
@@ -30,12 +35,12 @@ from wasiverse._mount_common import (
     _described,
     _normalize_mount_path,
     _oserror_to_errno,
-    _path_ino,
     _validate_stat,
 )
 from wasiverse._mount_common import (
     _err_reply as _err_reply,
 )
+from wasiverse._process import Stage, process, run_at
 from wasiverse._types import Errno, Mount
 
 # The methods `_PathMountAdapter` calls on a `Mount` provider: the first group on every mount, the
@@ -43,6 +48,9 @@ from wasiverse._types import Errno, Mount
 _READ_METHODS = ("stat", "list", "read")
 _WRITE_METHODS = ("write", "mkdir", "remove", "rmdir", "rename")
 _ALL_METHODS = (*_READ_METHODS, *_WRITE_METHODS)
+
+# How long a provider's close that keeps nothing is awaited once its run was stopped or left.
+DISCARD_S = 1.0
 
 
 def _check_virtual_path(raw: str) -> str | None:
@@ -113,14 +121,21 @@ def _check_remove(path: str, folder: bool) -> _Lookups:
 
 def _check_rename(src: str, dst: str) -> _Lookups:
     """A file onto a folder is EISDIR, a folder onto a file ENOTDIR, and a folder onto one that
-    holds anything ENOTEMPTY. A folder into itself the file layer refuses before this."""
+    holds anything ENOTEMPTY, as is anything onto a folder it is in. A folder into itself the
+    file layer refuses before this."""
     st, err = yield ("stat", src)
     if err == Errno.ENOENT:
-        return (yield from _missing(src))
+        # Linux looks up both folders before it looks for the name.
+        err = yield from _parent_is_folder(src)
+        if err is None and _parent(dst) != _parent(src):
+            err = yield from _parent_is_folder(dst)
+        return Errno.ENOENT if err is None else err
     if err is not None:
         return err
     if dst == src:
         return None
+    if src.startswith(f"{dst}/"):
+        return Errno.ENOTEMPTY
     dst_st, err = yield ("stat", dst)
     if err == Errno.ENOENT:
         # The folder that holds the source is one, since the source is in it.
@@ -143,16 +158,46 @@ def _check_rename(src: str, dst: str) -> _Lookups:
 @dataclass
 class _StagedHandle:
     path: str
-    is_dir: bool
-    writable: bool
-    append: bool
-    buf: bytearray
-    dirty: bool
-    mtime_ns: int
+    is_dir: bool = False
+    writable: bool = False
+    append: bool = False
+    # The file's bytes, and how many. The stream shares the `bytes` it was made from until the
+    # first write, and gives its own out with no copy, so a file that is only read, and one that
+    # is handed over, is held once.
+    data: io.BytesIO = field(default_factory=io.BytesIO)
+    size: int = 0
+    dirty: bool = False
+    mtime_ns: int = 0
     dir_entries: list[tuple[str, str, int]] | None = None
     held: int = 0
     unlinked: bool = False
     ino: int = 0
+
+    def read(self, offset: int, count: int) -> bytes:
+        if offset >= self.size:
+            return b""
+        self.data.seek(offset)
+        return self.data.read(count)
+
+    def write(self, offset: int, data: bytes) -> None:
+        """Write `data` at `offset`, with zeros over any gap before it."""
+        if data:
+            self.data.seek(offset)
+            self.data.write(data)
+            self.size = max(self.size, offset + len(data))
+
+    def resize(self, size: int) -> None:
+        if size > self.size:
+            self.data.seek(size - 1)
+            self.data.write(b"\x00")
+        else:
+            self.data.truncate(size)
+        self.size = size
+
+
+def _stat_of(st: _StagedHandle) -> dict[str, Any]:
+    kind = "dir" if st.is_dir else "file"
+    return {"kind": kind, "size": st.size, "mtime_ns": st.mtime_ns, "ino": st.ino}
 
 
 class _Staging:
@@ -191,43 +236,10 @@ class _PathMountAdapter:
         self.rec = staging
         self._next_handle = 1
         self._handles: dict[int, _StagedHandle] = {}
-        # The inode numbers of the paths a rename moved a file to, and of those it left, so a
-        # file keeps its number across a rename and a new file at the old path gets a new one.
-        self._inos: dict[str, int] = {}
-        # The path that holds each of the table's numbers, so it gives no number twice.
-        self._held: dict[int, str] = {}
+        self._inodes = _Inodes()
         # The first way the provider failed while one request was answered, which its error
         # reply carries to the file layer's record: the method that failed and why.
         self._failed: str | None = None
-
-    def _ino(self, path: str) -> int:
-        """The inode number of the file at `path`."""
-        ino = self._inos.get(path)
-        if ino is not None:
-            return ino
-        ino = _path_ino(path)
-        if ino in self._held:
-            # A file that moved away took this path's own number, so a file here gets one of
-            # its own.
-            ino = self._fresh_ino(path)
-            self._hold_ino(path, ino)
-        return ino
-
-    def _fresh_ino(self, path: str) -> int:
-        """A number for `path` that the table holds for no path."""
-        k = 1
-        while (ino := _path_ino(f"{path}\x00{k}")) in self._held:
-            k += 1
-        return ino
-
-    def _hold_ino(self, path: str, ino: int) -> None:
-        self._inos[path] = ino
-        self._held[ino] = path
-
-    def _drop_ino(self, path: str) -> None:
-        ino = self._inos.pop(path, None)
-        if ino is not None and self._held.get(ino) == path:
-            del self._held[ino]
 
     def _fault(self, method: str, reason: str) -> None:
         if self._failed is None:
@@ -299,7 +311,7 @@ class _PathMountAdapter:
         if path == "/" and st["kind"] != "dir":
             self._fault("stat", "bad answer: the root is a file")
             return None, Errno.EIO
-        st["ino"] = self._ino(path)
+        st["ino"] = self._inodes.of(path)
         return st, None
 
     def _parse_read_result(
@@ -383,7 +395,7 @@ class _PathMountAdapter:
                     return None, Errno.EIO
                 seen.add(name)
                 child = f"/{name}" if path == "/" else f"{path}/{name}"
-                entries.append((name, kind, self._ino(child)))
+                entries.append((name, kind, self._inodes.of(child)))
         except OSError as e:
             code = _oserror_to_errno(e)
             if code is not None:
@@ -395,44 +407,30 @@ class _PathMountAdapter:
             return None, Errno.EIO
         return entries, None
 
-    def _alloc_handle(self, st: _StagedHandle) -> int:
+    def _opened(self, seq: int, st: _StagedHandle) -> dict[str, Any]:
+        """Give `st` a handle, and answer the open with it."""
         h = self._next_handle
         self._next_handle += 1
+        st.ino = self._inodes.opened(h, st.path)
         self._handles[h] = st
-        return h
+        return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": _stat_of(st)}
 
     def _opened_empty_reply(self, seq: int, path: str, append: bool) -> dict[str, Any]:
-        ino = self._ino(path)
-        h = self._alloc_handle(
-            _StagedHandle(path, False, True, append, bytearray(), False, 0, ino=ino)
-        )
-        return {
-            "seq": seq,
-            "kind": "fs",
-            "reply": "opened",
-            "handle": h,
-            "stat": {"kind": "file", "size": 0, "mtime_ns": 0, "ino": ino},
-        }
+        return self._opened(seq, _StagedHandle(path, writable=True, append=append))
 
     def _opened_bytes_reply(
         self, seq: int, path: str, data: bytes, want_write: bool, append: bool
     ) -> dict[str, Any]:
-        if not self.rec.try_reserve(0, len(data)):
+        size = len(data)
+        if not self.rec.try_reserve(0, size):
             return _err_reply(seq, Errno.EFBIG)
-        buf = bytearray(data)
-        ino = self._ino(path)
-        h = self._alloc_handle(
-            _StagedHandle(path, False, want_write, append, buf, False, 0, held=len(buf), ino=ino)
+        st = _StagedHandle(
+            path, writable=want_write, append=append, data=io.BytesIO(data), size=size, held=size
         )
-        return {
-            "seq": seq,
-            "kind": "fs",
-            "reply": "opened",
-            "handle": h,
-            "stat": {"kind": "file", "size": len(buf), "mtime_ns": 0, "ino": ino},
-        }
+        return self._opened(seq, st)
 
     def _mark_handles_unlinked(self, path: str) -> None:
+        self._inodes.removed(path)
         prefix = f"{path}/"
         for st in self._handles.values():
             if st.path == path or st.path.startswith(prefix):
@@ -442,7 +440,7 @@ class _PathMountAdapter:
     def _rewrite_handles_renamed(self, src: str, dst: str) -> None:
         dst_prefix = f"{dst}/"
         src_prefix = f"{src}/"
-        self._move_inos(src, dst)
+        self._inodes.renamed(src, dst)
         for st in self._handles.values():
             if st.path == dst or st.path.startswith(dst_prefix):
                 st.unlinked = True
@@ -454,25 +452,6 @@ class _PathMountAdapter:
                 st.path = dst
             elif st.path.startswith(src_prefix):
                 st.path = dst + st.path[len(src) :]
-
-    def _move_inos(self, src: str, dst: str) -> None:
-        """Carry the inode numbers of `src`, of what is under it, and of the files open there,
-        to their new paths, and give `src` a new number for a file made there later."""
-        src_prefix = f"{src}/"
-        dst_prefix = f"{dst}/"
-        moved = {dst: self._ino(src)}
-        for path, ino in self._inos.items():
-            if path.startswith(src_prefix):
-                moved[dst + path[len(src) :]] = ino
-        for st in self._handles.values():
-            if not st.unlinked and st.path.startswith(src_prefix):
-                moved[dst + st.path[len(src) :]] = st.ino
-        for path in list(self._inos):
-            if path in (src, dst) or path.startswith((src_prefix, dst_prefix)):
-                self._drop_ino(path)
-        for path, ino in moved.items():
-            self._hold_ino(path, ino)
-        self._hold_ino(src, self._fresh_ino(src))
 
     def _lookups_sync(self, checks: _Lookups) -> Errno | None:
         """Make the lookups `checks` asks for, and give its answer."""
@@ -666,19 +645,8 @@ class _PathMountAdapter:
                 if st["kind"] == "dir":
                     if want_write:
                         return _err_reply(seq, Errno.EISDIR)
-                    h = self._alloc_handle(
-                        _StagedHandle(
-                            path,
-                            True,
-                            False,
-                            False,
-                            bytearray(),
-                            False,
-                            st["mtime_ns"],
-                            ino=st["ino"],
-                        )
-                    )
-                    return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": st}
+                    folder = _StagedHandle(path, is_dir=True, mtime_ns=st["mtime_ns"])
+                    return self._opened(seq, folder)
                 if want_dir:
                     return _err_reply(seq, Errno.ENOTDIR)
         if (create and excl) or trunc:
@@ -699,11 +667,7 @@ class _PathMountAdapter:
                 return _err_reply(seq, werr)
             return self._opened_empty_reply(seq, path, append)
         if rerr == Errno.EISDIR and not want_write:
-            h = self._alloc_handle(
-                _StagedHandle(path, True, False, False, bytearray(), False, 0, ino=self._ino(path))
-            )
-            st_dir = {"kind": "dir", "size": 0, "mtime_ns": 0, "ino": self._ino(path)}
-            return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": st_dir}
+            return self._opened(seq, _StagedHandle(path, is_dir=True))
         if rerr is not None:
             return _err_reply(seq, rerr)
         assert data is not None
@@ -735,19 +699,8 @@ class _PathMountAdapter:
                 if st["kind"] == "dir":
                     if want_write:
                         return _err_reply(seq, Errno.EISDIR)
-                    h = self._alloc_handle(
-                        _StagedHandle(
-                            path,
-                            True,
-                            False,
-                            False,
-                            bytearray(),
-                            False,
-                            st["mtime_ns"],
-                            ino=st["ino"],
-                        )
-                    )
-                    return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": st}
+                    folder = _StagedHandle(path, is_dir=True, mtime_ns=st["mtime_ns"])
+                    return self._opened(seq, folder)
                 if want_dir:
                     return _err_reply(seq, Errno.ENOTDIR)
         if (create and excl) or trunc:
@@ -768,11 +721,7 @@ class _PathMountAdapter:
                 return _err_reply(seq, werr)
             return self._opened_empty_reply(seq, path, append)
         if rerr == Errno.EISDIR and not want_write:
-            h = self._alloc_handle(
-                _StagedHandle(path, True, False, False, bytearray(), False, 0, ino=self._ino(path))
-            )
-            st_dir = {"kind": "dir", "size": 0, "mtime_ns": 0, "ino": self._ino(path)}
-            return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": st_dir}
+            return self._opened(seq, _StagedHandle(path, is_dir=True))
         if rerr is not None:
             return _err_reply(seq, rerr)
         assert data is not None
@@ -784,8 +733,7 @@ class _PathMountAdapter:
             return _err_reply(seq, Errno.EINVAL)
         if st.is_dir:
             return _err_reply(seq, Errno.EISDIR)
-        off, n = int(req["offset"]), int(req["max_bytes"])
-        chunk = b"" if off >= len(st.buf) else bytes(st.buf[off : off + n])
+        chunk = st.read(int(req["offset"]), int(req["max_bytes"]))
         return {"seq": seq, "kind": "fs", "reply": "bytes", "data": chunk}
 
     def _write_handle(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
@@ -795,17 +743,18 @@ class _PathMountAdapter:
         if not st.writable or not self.writable:
             return _err_reply(seq, Errno.EPERM)
         data = bytes(req["data"])
-        pos = len(st.buf) if req["append"] or st.append else int(req["offset"])
+        pos = st.size if req["append"] or st.append else int(req["offset"])
         if pos < 0:
             return _err_reply(seq, Errno.EINVAL)
+        if not data:
+            # As on a disk, a write of no bytes changes nothing, wherever it is.
+            return {"seq": seq, "kind": "fs", "reply": "written", "written": 0}
         end = pos + len(data)
-        new_size = max(len(st.buf), end)
-        if new_size > len(st.buf):
-            if not self.rec.try_reserve(st.held, new_size):
+        if end > st.size:
+            if not self.rec.try_reserve(st.held, end):
                 return _err_reply(seq, Errno.EFBIG)
-            st.held = new_size
-            st.buf.extend(b"\x00" * (new_size - len(st.buf)))
-        st.buf[pos:end] = data
+            st.held = end
+        st.write(pos, data)
         if not st.unlinked:
             st.dirty = True
         return {"seq": seq, "kind": "fs", "reply": "written", "written": len(data)}
@@ -819,15 +768,11 @@ class _PathMountAdapter:
         size = int(req["size"])
         if size < 0:
             return _err_reply(seq, Errno.EINVAL)
-        if size > len(st.buf):
+        if size != st.size:
             if not self.rec.try_reserve(st.held, size):
                 return _err_reply(seq, Errno.EFBIG)
             st.held = size
-            st.buf.extend(b"\x00" * (size - len(st.buf)))
-        elif size < len(st.buf):
-            del st.buf[size:]
-            self.rec.try_reserve(st.held, size)
-            st.held = size
+            st.resize(size)
         if not st.unlinked:
             st.dirty = True
         return {"seq": seq, "kind": "fs", "reply": "unit"}
@@ -843,17 +788,7 @@ class _PathMountAdapter:
         st = self._handles.get(req["handle"])
         if st is None:
             return _err_reply(seq, Errno.EINVAL)
-        return {
-            "seq": seq,
-            "kind": "fs",
-            "reply": "stat",
-            "stat": {
-                "kind": "dir" if st.is_dir else "file",
-                "size": 0 if st.is_dir else len(st.buf),
-                "mtime_ns": st.mtime_ns,
-                "ino": st.ino,
-            },
-        }
+        return {"seq": seq, "kind": "fs", "reply": "stat", "stat": _stat_of(st)}
 
     def _slice_dir_page(
         self, seq: int, entries: list[tuple[str, str, int]], cursor: str | None, max_entries: int
@@ -920,7 +855,7 @@ class _PathMountAdapter:
             return _err_reply(seq, Errno.EINVAL)
         if st.dirty and not st.unlinked and self.writable:
             w_fn = self.provider.write
-            ok, res = self._call_sync("write", st.path, w_fn, st.path, bytes(st.buf))
+            ok, res = self._call_sync("write", st.path, w_fn, st.path, st.data.getvalue())
             err = self._parse_write_result("write", (st.path,), at, ok, res)
             if err is not None:
                 return _err_reply(seq, err)
@@ -933,7 +868,7 @@ class _PathMountAdapter:
             return _err_reply(seq, Errno.EINVAL)
         if st.dirty and not st.unlinked and self.writable:
             w_fn = self.provider.write
-            ok, res = await self._call_async("write", st.path, w_fn, st.path, bytes(st.buf))
+            ok, res = await self._call_async("write", st.path, w_fn, st.path, st.data.getvalue())
             err = self._parse_write_result("write", (st.path,), at, ok, res)
             if err is not None:
                 return _err_reply(seq, err)
@@ -944,6 +879,7 @@ class _PathMountAdapter:
         """Let go of each open file and the bytes staged for it. The session or the run has
         ended, so no file of it is written or closed again."""
         handles, self._handles = self._handles, {}
+        self._inodes = _Inodes()
         for st in handles.values():
             self.rec.release(st.held)
             st.held = 0
@@ -952,10 +888,11 @@ class _PathMountAdapter:
         st = self._handles.pop(handle, None)
         if st is None:
             return {"seq": seq, "kind": "fs", "reply": "unit"}
+        self._inodes.closed(handle)
         try:
             if commit and st.dirty and not st.unlinked and self.writable:
                 w_fn = self.provider.write
-                ok, res = self._call_sync("write", st.path, w_fn, st.path, bytes(st.buf))
+                ok, res = self._call_sync("write", st.path, w_fn, st.path, st.data.getvalue())
                 err = self._parse_write_result("write", (st.path,), "close", ok, res)
                 if err is not None:
                     return _err_reply(seq, err)
@@ -968,10 +905,13 @@ class _PathMountAdapter:
         st = self._handles.pop(handle, None)
         if st is None:
             return {"seq": seq, "kind": "fs", "reply": "unit"}
+        self._inodes.closed(handle)
         try:
             if commit and st.dirty and not st.unlinked and self.writable:
                 w_fn = self.provider.write
-                ok, res = await self._call_async("write", st.path, w_fn, st.path, bytes(st.buf))
+                ok, res = await self._call_async(
+                    "write", st.path, w_fn, st.path, st.data.getvalue()
+                )
                 err = self._parse_write_result("write", (st.path,), "close", ok, res)
                 if err is not None:
                     return _err_reply(seq, err)
@@ -1064,6 +1004,11 @@ class _MountDispatcher:
     ) -> None:
         self.staging = _Staging(staging_limit=staging_limit)
         self._adapters: dict[int, _PathMountAdapter | _HandleMountAdapter] = {}
+        # The mounts whose close did not end in its time. None is called again, since a call
+        # beside one still under way would ask its provider twice at once.
+        self._unsettled: set[int] = set()
+        # The event loop of a caller that is leaving a session's turn, while it leaves.
+        self._leaving_on: asyncio.AbstractEventLoop | None = None
         self.native_specs: list[dict[str, Any]] = []
         for idx, m in enumerate(mounts, start=1):
             # The engine serves a mount held in memory itself. Its place still counts, since
@@ -1097,7 +1042,139 @@ class _MountDispatcher:
         return adapter.handle_sync(seq, req)
 
     async def handle_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
-        adapter = self._adapters.get(int(req["mount_id"]))
+        mount = int(req["mount_id"])
+        adapter = self._adapters.get(mount)
         if adapter is None:
             return _err_reply(seq, Errno.ENOENT)
+        if mount in self._unsettled:
+            return _err_reply(seq, Errno.ECANCELED)
         return await adapter.handle_async(seq, req)
+
+    def let_go_of(self, req: dict[str, Any], reply: dict[str, Any]) -> None:
+        """Close the file that `reply` to `req` says was opened, when the program never gets it."""
+        adapter = self._adapters.get(int(req["mount_id"]))
+        if isinstance(adapter, _HandleMountAdapter):
+            adapter.let_go_of(reply)
+
+    @property
+    def holds_files(self) -> bool:
+        """Whether any mount holds the bytes of the program's open files here."""
+        return any(isinstance(a, _PathMountAdapter) for a in self._adapters.values())
+
+    @property
+    def serves_handles(self) -> bool:
+        return any(isinstance(a, _HandleMountAdapter) for a in self._adapters.values())
+
+    async def discard_async(
+        self, req: dict[str, Any]
+    ) -> tuple[dict[str, Any], BaseException | None]:
+        """Close a file with no commit, for a run that was stopped or that its caller left. The
+        run has no time left, so the close has `DISCARD_S` of its own, and a mount whose close
+        takes longer is called no more. Beside the answer comes what the mount raised that is no
+        `Exception`, such as a `KeyboardInterrupt`, which would end its loop if a task raised it.
+        The mount was asked all the same, so the other files are closed after it."""
+
+        async def close() -> tuple[dict[str, Any], BaseException | None]:
+            asked, first = {**req, "commit": False}, None
+            for _ in range(3):
+                try:
+                    return await self.handle_async(0, asked), first
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as exc:
+                    first = exc if first is None else first
+                    if "asked" in asked:
+                        break
+                    # A signal's handler raised before the mount was asked, so it is asked again.
+            return DISCARDED, first
+
+        closing = asyncio.ensure_future(close())
+        try:
+            done, _ = await asyncio.wait({closing}, timeout=DISCARD_S)
+        except asyncio.CancelledError:
+            closing.cancel()
+            raise
+        if done:
+            return closing.result() if not closing.cancelled() else (DISCARDED, None)
+        closing.cancel()
+        mount = int(req["mount_id"])
+        self._unsettled.add(mount)
+        at = self._adapters[mount].guest
+        why = f"the mount at {at} did not end its close within {DISCARD_S:g} s of the stop"
+        why = f"{why}, and is called no more"
+        return _err_reply(0, Errno.EIO, is_fault=True, message=why), None
+
+    def serve_beside_a_turn(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Answer a call wasiverse makes with no turn to hand it to, as a session opens, closes,
+        or is left. A caller that leaves a turn on an event loop has each close made there, so
+        a method that is `async def` is awaited."""
+        loop = self._leaving_on
+        if loop is None:
+            return self.handle_sync(0, req)
+        closing = asyncio.run_coroutine_threadsafe(self.discard_async(req), loop)
+        try:
+            reply, _ = closing.result(DISCARD_S * 2)
+            return reply
+        except Exception:
+            # The loop is held by other code, or it has ended. The close is not to run beside
+            # the next one once the loop goes on.
+            closing.cancel()
+            return DISCARDED
+
+    async def leave_async(
+        self, leave: Callable[[], None], pool: concurrent.futures.Executor
+    ) -> None:
+        """Do `leave`, which gives a turn up and closes its open files, on `pool`, with each
+        close made on this loop. It goes on to its end whatever cancels come. An executor that
+        takes no more work may be why the turn is left, so `leave` then gets a thread of its
+        own. On a daemon thread's loop, Python's exit waits for all of it."""
+        self._leaving_on = loop = asyncio.get_running_loop()
+        try:
+            with process().call_under_way(closes=True):
+                try:
+                    left: asyncio.Future[None] = run_at(loop, pool, Stage.ENDS, leave)
+                except RuntimeError:
+                    left = _on_a_thread(leave)
+                await drain(left, None)
+        finally:
+            self._leaving_on = None
+
+
+def _on_a_thread(work: Callable[[], None]) -> asyncio.Future[None]:
+    """Do `work` on a thread of its own, for a loop whose executor takes no more work."""
+    done: concurrent.futures.Future[None] = concurrent.futures.Future()
+
+    def target() -> None:
+        try:
+            work()
+        except BaseException as exc:
+            done.set_exception(exc)
+        else:
+            done.set_result(None)
+
+    threading.Thread(target=target, name="wasiverse-leave").start()
+    return asyncio.wrap_future(done)
+
+
+# The answer to a close with no commit that the mount was asked for and did not answer. It is no
+# cancelled call, which would have the close asked for again.
+DISCARDED = _err_reply(0, Errno.EIO)
+
+
+async def drain(in_flight: asyncio.Future[Any], cancel: Callable[[], None] | None) -> None:
+    """Wait until the work in flight ends, resisting repeated cancellation.
+
+    With `cancel`, the program is asked to stop first; without it (a compile, which cannot be
+    stopped) the wait alone keeps the work from outliving the cancelled call. An error the work
+    raises meanwhile is dropped, since the caller raises the cancellation again.
+    """
+    if cancel is not None:
+        cancel()
+    while not in_flight.done():
+        try:
+            await asyncio.shield(in_flight)
+        except asyncio.CancelledError:
+            if cancel is not None:
+                cancel()
+        except BaseException:
+            break

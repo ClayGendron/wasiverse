@@ -32,8 +32,8 @@ PACKAGES = {
     "zlib": "1.3.2",
     "bzip2": "1.0.8",
     "xz": "5.8.4",
-    "sqlite-autoconf": "3540100",  # SQLite 3.54.1, named as its pin names it
-    "zstd": "1.5.7",  # libzstd, linked into _zstd
+    "sqlite-autoconf": "3550000",  # SQLite 3.55.0, named as its pin names it
+    "zstd": "1.6.0",  # libzstd, linked into _zstd
     "python-dateutil": "2.9.0.post0",
     "tzdata": "2026.6",
     "six": "1.17.0",
@@ -44,7 +44,7 @@ PACKAGES = {
     "matplotlib": "3.11.2",
     "pillow": "13.0.0",
     "kiwisolver": "1.5.1",
-    "freetype": "2.14.3",
+    "freetype": "2.15.0",
     "harfbuzz": "14.1.0",
     "sheenbidi": "3.0.0",
     "libraqm": "0.10.5",
@@ -67,7 +67,7 @@ PACKAGES = {
     "et-xmlfile": "2.0.0",
     "xlsxwriter": "3.2.9",
     "xlrd": "2.0.2",
-    "pypdf": "6.21.4",
+    "pypdf": "7.4.2",
     "beautifulsoup4": "4.15.0",
     "soupsieve": "4.1.1",
     "html5lib": "1.1",
@@ -101,7 +101,7 @@ PACKAGES = {
     "scikit-learn": "1.9.1",
     # seaborn and reportlab: pure Python, seaborn from its sdist, reportlab its wheel
     "seaborn": "0.13.2",
-    "reportlab": "5.0.1",
+    "reportlab": "5.2.0",
     # statsmodels: the package, its bundled code and its public-domain datasets, under
     # its notice; its formula engine formulaic and formulaic's two requirements, pure wheels.
     "statsmodels": "0.15.0",
@@ -113,7 +113,7 @@ PACKAGES = {
     "python-docx": "1.2.0",
     "python-pptx": "1.0.2",
     # pdfplumber, its pure wheel, and pdfminer.six, which it pins exactly, from its sdist with its
-    # carried patch; xarray from its sdist, with the notices of the code it adapts
+    # carried patches; xarray from its sdist, with the notices of the code it adapts
     "pdfplumber": "0.11.10",
     "pdfminer-six": "20260107",
     "xarray": "2026.9.0",
@@ -193,7 +193,7 @@ WHEELS = {
     "et-xmlfile": "et_xmlfile-2.0.0-py3-none-any.whl",
     "xlsxwriter": "xlsxwriter-3.2.9-py3-none-any.whl",
     "xlrd": "xlrd-2.0.2-py2.py3-none-any.whl",
-    "pypdf": "pypdf-6.21.4-py3-none-any.whl",
+    "pypdf": "pypdf-7.4.2-py3-none-any.whl",
     "beautifulsoup4": "beautifulsoup4-4.15.0-py3-none-any.whl",
     "soupsieve": "soupsieve-4.1.1-py3-none-any.whl",
     "html5lib": "html5lib-1.1-py2.py3-none-any.whl",
@@ -216,7 +216,7 @@ WHEELS = {
     "cloudpickle": "cloudpickle-3.1.2-py3-none-any.whl",
     "threadpoolctl": "threadpoolctl-3.7.0-py3-none-any.whl",
     "narwhals": "narwhals-2.27.1-py3-none-any.whl",
-    "reportlab": "reportlab-5.0.1-py3-none-any.whl",  # its other parts are below
+    "reportlab": "reportlab-5.2.0-py3-none-any.whl",  # its other parts are below
     # statsmodels' formula engine
     "formulaic": "formulaic-1.2.2-py3-none-any.whl",
     "interface-meta": "interface_meta-2.0.1-py3-none-any.whl",
@@ -669,7 +669,7 @@ plotly/data/__init__.py states; the others state none:
 # its wheel's LICENSE. (file, words the block must hold, what the heading says.) Sarna's notice
 # heads seven files of reportlab/graphics/barcode/, named in the heading, outside the compared
 # bytes; the QR encoder's names the MIT licence, whose text follows it.
-REPORTLAB_WHEEL = "reportlab-5.0.1-py3-none-any.whl"
+REPORTLAB_WHEEL = "reportlab-5.2.0-py3-none-any.whl"
 SARNA_FILES = ("__init__", "code128", "code39", "code93", "common", "fourstate", "usps")
 REPORTLAB_NOTICES = (
     (
@@ -782,7 +782,7 @@ claim that they are met.
 HOST_FEATURES_RECIPE = "recipes/reactor_bootstrap.py"
 HOST_FEATURE_WORD = re.compile(r"[a-z][a-z0-9-]*")
 PREIMPORT_RECIPE = "recipes/reactor_main.c"
-PREIMPORT_DEFINE = re.compile(r'^#define PREIMPORT "import (.*)"\s*$', re.M)
+PREIMPORT_DEFINE = re.compile(r'^#define PREIMPORT((?: \\\n    "[^"\\]*")+)$', re.M)
 LICENCE_NAME = re.compile(r"(LICEN[CS]E|COPYING|NOTICE)[^/]*$", re.I)
 # What a program imports to use each distribution: a starting image of every package imports it.
 SNAPSHOT_PACKAGES_RECIPE = "recipes/snapshot-packages.txt"
@@ -816,11 +816,15 @@ def host_features(text: str) -> str:
 
 def preimport_list(text: str) -> str:
     """The modules the snapshot pre-imports, as MANIFEST's x-preimport line names them, read from
-    the recipe's one `#define PREIMPORT "import …"`; none, or more than one, stops the build."""
+    the recipe's one `#define PREIMPORT`, whose strings together are one import statement; none,
+    or more than one, stops the build."""
     found = PREIMPORT_DEFINE.findall(text)
     if len(found) != 1:
         raise SystemExit(f"{PREIMPORT_RECIPE}: {len(found)} '#define PREIMPORT' lines, not one")
-    return found[0]
+    names = re.fullmatch(r"import (.+)", "".join(re.findall('"(.*)"', found[0])))
+    if names is None:
+        raise SystemExit(f"{PREIMPORT_RECIPE}: PREIMPORT is not one import statement")
+    return names[1]
 
 
 def snapshot_packages(text: str, packages: dict[str, str]) -> list[tuple[str, list[str]]]:
@@ -967,7 +971,7 @@ def hacl_notice(cp: Path) -> bytes:
 
 def sqlite_notice(b: Path) -> bytes:
     """SQLite has no licence file: it is public domain, and its blessing heads each source file."""
-    text = (b / "sqlite-autoconf-3540100" / "sqlite3.h").read_text()
+    text = (b / "sqlite-autoconf-3550000" / "sqlite3.h").read_text()
     end = text.index("*/")
     if "disclaims copyright" not in text[:end] or "May you do good" not in text[:end]:
         raise SystemExit("sqlite3.h no longer opens with SQLite's blessing")
@@ -1815,16 +1819,16 @@ def main() -> None:
         "zstd": [
             (
                 "zstd LICENSE (BSD-3-Clause, the side of its dual licence this set takes)",
-                (b / "zstd-1.5.7" / "LICENSE").read_bytes(),
+                (b / "zstd-1.6.0" / "LICENSE").read_bytes(),
             ),
             (
                 "zstd lib/dictBuilder/divsufsort.c (libdivsufsort-lite), its head comment",
-                head_notice(b / "zstd-1.5.7" / "lib" / "dictBuilder" / "divsufsort.c", ZSTD_MIT),
+                head_notice(b / "zstd-1.6.0" / "lib" / "dictBuilder" / "divsufsort.c", ZSTD_MIT),
             ),
         ],
         # FreeType's BDF and PCF drivers are built, so their notices ship.
         "freetype": [
-            (f"FreeType {n}", (b / "freetype-2.14.3" / n).read_bytes())
+            (f"FreeType {n}", (b / "freetype-2.15.0" / n).read_bytes())
             for n in ("LICENSE.TXT", "docs/FTL.TXT", "src/bdf/README", "src/pcf/README")
         ],
         "harfbuzz": [

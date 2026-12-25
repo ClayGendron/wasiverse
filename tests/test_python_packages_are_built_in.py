@@ -313,20 +313,31 @@ START_PROBE = (
     "print(json.dumps({'modules': mods, 'stdlib': sorted(sys.stdlib_module_names)}))\n"
 )
 # The standard-library modules the program imports before a run, so a run does not pay for them.
-PREIMPORT = ("encodings", "io", "os", "sys", "json", "csv", "re", "_colorize")
+PREIMPORT = tuple(
+    """encodings io os sys json csv re _colorize _strptime _zip_resources argparse ast asyncio
+    base64 bisect calendar cmath concurrent.futures configparser contextlib copy dataclasses
+    datetime decimal difflib email.message email.policy enum fractions functools glob gzip
+    hashlib heapq hmac html.parser http.client importlib.metadata importlib.resources
+    importlib.resources._adapters inspect itertools linecache logging math numbers operator
+    pathlib pickle pkgutil platform pprint queue random runpy secrets shutil signal sqlite3
+    statistics string struct tarfile tempfile textwrap threading time tokenize tomllib
+    traceback types typing unicodedata urllib.request uuid warnings weakref
+    xml.etree.ElementTree zipfile zlib zoneinfo host._calls host.display""".split()
+)
 
 
 def test_a_run_starts_with_no_package_imported(artifacts_ready: Path) -> None:
-    """A run starts with the standard library's start-up modules and no package: what a program
-    did not import costs it nothing, and no package's state is shared from the start."""
+    """A run starts with modules of the standard library, the program's own half of the tools, and
+    no package: what a program did not import costs it nothing, and no package's state is shared
+    from the start."""
     got = python_json(START_PROBE)
     stdlib = set(got["stdlib"])
     packages = _archive_package_names(stdlib)
     assert {"numpy", "pandas"} <= packages, "the archive's package names were not found"
-    tops = {m.split(".", 1)[0] for m in got["modules"]}
+    tops = {m.split(".", 1)[0] for m in got["modules"]} - {"host"}
     foreign = sorted(t for t in tops if not _is_stdlib_or_programs(t, stdlib))
     assert foreign == [], f"modules at the start that are not the standard library's: {foreign}"
-    assert [n for n in PREIMPORT if n not in tops] == []
+    assert [n for n in PREIMPORT if n not in got["modules"]] == []
 
 
 def test_the_debugging_tools_import(artifacts_ready: Path) -> None:

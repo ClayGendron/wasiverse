@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducibly build js.wasm (QuickJS-ng 0.18.0 + OXC + SQLite 3.54.1) for wasm32-wasip1, and
+# Reproducibly build js.wasm (QuickJS-ng 0.18.0 + OXC + SQLite 3.55.0) for wasm32-wasip1, and
 # js-reactor.wasm, the same program linked as a reactor whose turns a session calls.
 set -euo pipefail
 
@@ -15,7 +15,7 @@ JS_ROOT="$REPO_ROOT/guests/js"
 SDK="$REPO_ROOT/build/tools/wasi-sdk"
 SYSROOT="$SDK/share/wasi-sysroot"
 QJS_TARBALL="$REPO_ROOT/downloads/quickjs-ng-v0.18.0.tar.gz"
-SQLITE_TARBALL="$REPO_ROOT/downloads/sqlite-autoconf-3540100.tar.gz"
+SQLITE_TARBALL="$REPO_ROOT/downloads/sqlite-autoconf-3550000.tar.gz"
 OUT_DIR="$REPO_ROOT/build/guests"
 mkdir -p "$OUT_DIR"
 # The Rust these builds use, the release's, and a stop in one line when it is not installed.
@@ -71,7 +71,7 @@ Path('$workdir/obj/bootstrap_data.c').write_text(out, encoding='utf-8')
     "$workdir/obj/quickjs.o" "$workdir/obj/dtoa.o" \
     "$workdir/obj/libregexp.o" "$workdir/obj/libunicode.o"
 
-  # 3. Compile SQLite 3.54.1 amalgamation with unix-none
+  # 3. Compile SQLite 3.55.0 amalgamation with unix-none
   "$SDK/bin/clang" "${cflags[@]}" \
     -DSQLITE_OS_UNIX=1 \
     '-DSQLITE_DEFAULT_UNIX_VFS="unix-none"' \
@@ -90,47 +90,65 @@ Path('$workdir/obj/bootstrap_data.c').write_text(out, encoding='utf-8')
   "$SDK/bin/llvm-ar" rcD "$workdir/obj/libsqlite3.a" "$workdir/obj/sqlite3.o"
 
   # 4. Compile Wasiverse JS host glue + embedded bootstrap
-  for src in main.c host_door.c sqlite_bridge.c fs_io.c reactor.c; do
+  for src in main.c command.c reactor.c text.c host_door.c sqlite_bridge.c fs_io.c; do
     "$SDK/bin/clang" "${cflags[@]}" -Wall -Wextra -c "$JS_ROOT/c/$src" -o "$workdir/obj/${src%.c}.o"
   done
   "$SDK/bin/clang" "${cflags[@]}" -c "$workdir/obj/bootstrap_data.c" -o "$workdir/obj/bootstrap_data.o"
-  # The working-directory step every guest takes before main: the function and its constructor.
+  # The working-directory step every guest takes at its start.
   "$SDK/bin/clang" "${cflags[@]}" -c "$REPO_ROOT/guests/common/start_dir.c" -o "$workdir/obj/start_dir.o"
-  "$SDK/bin/clang" "${cflags[@]}" -DWASIVERSE_START_DIR_CONSTRUCTOR \
-    -c "$REPO_ROOT/guests/common/start_dir.c" -o "$workdir/obj/start_dir_ctor.o"
+  # The working folder's plain name, and an empty name that names nothing.
+  "$SDK/bin/clang" "${cflags[@]}" -Wall -Wextra -c "$REPO_ROOT/guests/common/folders.c" -o "$workdir/obj/folders.o"
+  local folders=("$workdir/obj/folders.o" -Wl,--wrap=chdir -Wl,--wrap=__wasilibc_find_relpath_alloc)
 
-  # 5. Link js.wasm cleanly with 8 MiB stack (>= 4 * 2 MiB JS stack limit) and export host_alloc
-  "$SDK/bin/clang" --target=wasm32-wasip1 "--sysroot=$SYSROOT" \
+  # 5. Link js.wasm cleanly with 8 MiB stack (>= 4 * 2 MiB JS stack limit) and export host_alloc.
+  # Its _start is command.c's, which enters the working directory itself.
+  "$SDK/bin/clang" --target=wasm32-wasip1 "--sysroot=$SYSROOT" -nostartfiles \
     --no-wasm-opt -Wl,--strip-all -Wl,-z,stack-size=8388608 -Wl,--export=host_alloc \
+    -Wl,--wrap=__wasi_clock_time_get \
+    "$workdir/obj/command.o" \
     "$workdir/obj/main.o" \
+    "$workdir/obj/text.o" \
     "$workdir/obj/host_door.o" \
     "$workdir/obj/sqlite_bridge.o" \
     "$workdir/obj/fs_io.o" \
     "$workdir/obj/bootstrap_data.o" \
     "$workdir/obj/start_dir.o" \
-    "$workdir/obj/start_dir_ctor.o" \
+    "${folders[@]}" \
     "$workdir/obj/libqjs.a" \
     "$workdir/obj/libsqlite3.a" \
     "$workdir/rust-target/wasm32-wasip1/release/libwasiverse_js_native.a" \
     -lwasi-emulated-signal -lwasi-emulated-getpid -lwasi-emulated-process-clocks -lm \
-    -o "$workdir/js.wasm"
+    -o "$workdir/js-linked.wasm"
 
   # 6. Link js-reactor.wasm from the same objects: no main, and reactor.c's _initialize and turn
   # in place of the start files, so a session's snapshot can start a new instance (reactor.c).
   "$SDK/bin/clang" --target=wasm32-wasip1 "--sysroot=$SYSROOT" -mexec-model=reactor -nostartfiles \
     --no-wasm-opt -Wl,--strip-all -Wl,-z,stack-size=8388608 -Wl,--export=host_alloc \
+    -Wl,--wrap=__wasi_clock_time_get \
     "$workdir/obj/reactor.o" \
     "$workdir/obj/main.o" \
+    "$workdir/obj/text.o" \
     "$workdir/obj/host_door.o" \
     "$workdir/obj/sqlite_bridge.o" \
     "$workdir/obj/fs_io.o" \
     "$workdir/obj/bootstrap_data.o" \
     "$workdir/obj/start_dir.o" \
+    "${folders[@]}" \
     "$workdir/obj/libqjs.a" \
     "$workdir/obj/libsqlite3.a" \
     "$workdir/rust-target/wasm32-wasip1/release/libwasiverse_js_native.a" \
     -lwasi-emulated-signal -lwasi-emulated-getpid -lwasi-emulated-process-clocks -lm \
-    -o "$workdir/js-reactor.wasm"
+    -o "$workdir/js-reactor-linked.wasm"
+
+  # 7. Run each program's start once, so it holds the runtime with its bootstrap already
+  # evaluated. The start reads no clock, environment, or file, and no random bytes, so the two
+  # builds are the same.
+  local module
+  for module in js js-reactor; do
+    "$REPO_ROOT/build/tools/wasmtime/wasmtime" wizer \
+      -W unknown-imports-trap=y -S cli=y,inherit-stdin=n,inherit-stdout=n,inherit-stderr=y -C cache=n \
+      --init-func wizer.initialize -o "$workdir/$module.wasm" "$workdir/$module-linked.wasm"
+  done
 }
 
 build_one "$OUT_DIR/js-a"

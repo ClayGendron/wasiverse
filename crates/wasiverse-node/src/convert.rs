@@ -44,6 +44,11 @@ pub fn lib_err(err: Error) -> napi::Error {
             .unwrap_or_else(|| message.clone());
         return coded_error(code, message);
     }
+    if let Error::InvalidGrant { message, .. } = &err
+        && let Some(message) = import_entry_as_node_writes_it(message)
+    {
+        return coded_error(code, message);
+    }
     if let Error::Store(_) = &err {
         // A store's message may end in a path of the caller's, so only a template with no text
         // of the caller's in it is tried.
@@ -300,6 +305,17 @@ fn node_names_whole(message: &str) -> Option<String> {
         .find_map(|(python, node)| in_template(message, python, node))
 }
 
+/// A refusal of a writable grant over the folder that serves an entry of the import path, with the
+/// entry named as Node writes it, or `None` for any other. The entry's place stands between two
+/// texts of the caller's, so a message where either holds the same words is left as it came.
+fn import_entry_as_node_writes_it(message: &str) -> Option<String> {
+    const HEAD: &str = "invalid grant or mount configuration: writable grant '";
+    const OVER: &str = "' overlaps import_path[";
+    let (grant, entry) = message.split_once(OVER)?;
+    let named = grant.starts_with(HEAD) && entry.ends_with(", whose folder holds it)");
+    (named && !entry.contains(OVER)).then(|| format!("{grant}' overlaps importPath[{entry}"))
+}
+
 /// The core names a limit it refuses as Python spells it. Node names the option in camel case, a
 /// time in milliseconds, and `null` for no limit, so the caller reads the name it wrote.
 fn in_node_words(message: &str) -> Option<String> {
@@ -530,6 +546,27 @@ mod tests {
         );
         assert_eq!(said("Max wasm"), None);
         assert_eq!(in_node_words("max_memory_bytes cannot exceed 4 GiB"), None);
+    }
+
+    /// The refusal of a writable grant over an import path entry's folder names the entry as Node
+    /// writes it, and keeps the caller's paths as they are.
+    #[test]
+    fn a_grant_over_an_import_path_entry_names_it_as_node_writes_it() {
+        let said = |of: &str| {
+            format!(
+                "invalid grant or mount configuration: writable grant '/data/import_path[0]' overlaps {of}[1] '/lib' (served by grants[0], whose folder holds it)"
+            )
+        };
+        assert_eq!(
+            import_entry_as_node_writes_it(&said("import_path")),
+            Some(said("importPath"))
+        );
+        for kept in [
+            "invalid grant or mount configuration: writable grant '/a' overlaps the store",
+            "invalid grant or mount configuration: writable grant '/a' overlaps import_path[0] '/b' overlaps import_path[1] '/c' (served by grants[0], whose folder holds it)",
+        ] {
+            assert_eq!(import_entry_as_node_writes_it(kept), None, "{kept}");
+        }
     }
 
     /// Every option a refusal names is named as Node spells it, and the caller's own text is

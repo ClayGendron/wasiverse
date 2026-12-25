@@ -1,34 +1,34 @@
 #!/bin/sh
 # Step 37: matplotlib's C libraries as static archives for wasm32-wasip1, installed under
-# build/plot-libs/: FreeType 2.14.3, HarfBuzz 14.1.0, SheenBidi 3.0.0 and libraqm 0.10.5, at
-# matplotlib 3.11.2's own wrap versions (native pixel parity), each with meson and the cross file
-# recipes/wasi-plot-libs.cross; qhull 8.0.2's libqhull_r, the one qhull linked, by matplotlib's
-# _qhull and scipy's spatial._qhull, with its qhull_r.pc from recipes/qhull_r.pc.in, which scipy's
-# configure asks for; and libjpeg-turbo 3.2.0's libjpeg, Pillow's JPEG codec, beside zlib. Each is
-# unpacked from its pinned tarball into build/<top>, patched (qhull's format strings) and built
-# outside its tree, so the tree stays its tarball plus its recorded patches. libraqm finds the
-# other three through the pinned pkgconf; FreeType is built against step 30's zlib, so one zlib is
-# linked.
+# build/plot-libs/: FreeType 2.15.0, HarfBuzz 14.1.0, SheenBidi 3.0.0 and libraqm 0.10.5, each with
+# meson and the cross file recipes/wasi-plot-libs.cross, at matplotlib 3.11.2's own wrap versions
+# but for FreeType, which is newer for its fixes to crafted fonts; qhull 8.0.2's libqhull_r, the one
+# qhull linked, by matplotlib's _qhull and scipy's spatial._qhull, with its qhull_r.pc from
+# recipes/qhull_r.pc.in, which scipy's configure asks for; and libjpeg-turbo 3.2.0's libjpeg,
+# Pillow's JPEG codec, beside zlib. Each is unpacked from its pinned tarball into build/<top>,
+# patched (qhull's format strings) and built outside its tree, so the tree stays its tarball plus
+# its recorded patches. libraqm finds the other three through the pinned pkgconf; FreeType is built
+# against step 30's zlib, so one zlib is linked.
 set -eu
 . "$(dirname "$0")/common.sh"
 
 PREFIX="$B/plot-libs"
 [ -s "$B/zlib-wasi/lib/libz.a" ] || die "build/zlib-wasi has no libz.a: run step 30"
 [ -x "$PKGCONF" ] || die "no pinned pkgconf at $PKGCONF: run step 10"
-FT=$(pinned freetype-2.14.3.tar.xz)
+FT=$(pinned freetype-2.15.0.tar.xz)
 HB=$(pinned harfbuzz-14.1.0.tar.xz)
 SB=$(pinned SheenBidi-3.0.0.tar.gz)
 RQ=$(pinned libraqm-0.10.5.tar.gz)
 QH=$(pinned qhull-8.0.2.tar.gz)
 LJ_TGZ=$(pinned libjpeg-turbo-3.2.0.tar.gz)
-remove "$B/freetype-2.14.3" "$B/harfbuzz-14.1.0" "$B/SheenBidi-3.0.0" "$B/libraqm-0.10.5" \
+remove "$B/freetype-2.15.0" "$B/harfbuzz-14.1.0" "$B/SheenBidi-3.0.0" "$B/libraqm-0.10.5" \
   "$B/qhull-8.0.2" "$B/freetype-build" "$B/harfbuzz-build" "$B/sheenbidi-build" "$B/libraqm-build" \
   "$B/qhull-build" "$B/libjpeg-turbo-3.2.0" "$B/libjpeg-build" "$PREFIX"
 mkdir -p "$PREFIX/lib/pkgconfig" "$PREFIX/include"
 for archive in "$FT" "$HB" "$SB" "$RQ" "$QH" "$LJ_TGZ"; do
   tar -xf "$archive" -C "$B"
 done
-for top in freetype-2.14.3 harfbuzz-14.1.0 SheenBidi-3.0.0 libraqm-0.10.5 qhull-8.0.2 \
+for top in freetype-2.15.0 harfbuzz-14.1.0 SheenBidi-3.0.0 libraqm-0.10.5 qhull-8.0.2 \
   libjpeg-turbo-3.2.0; do
   [ -d "$B/$top" ] || die "a pinned tarball did not unpack to build/$top"
   patch_tree "$B/$top"
@@ -48,8 +48,8 @@ build() {
 unset wrap  # only the call that needs a stricter mode sets it
 
 # FreeType: its BDF and PCF drivers are built (their notices ship); gzip through step 30's zlib.
-build "$B/freetype-2.14.3" "$B/freetype-build" -Dzlib=system -Dpng=disabled -Dharfbuzz=disabled \
-  -Dbrotli=disabled -Dbzip2=disabled -Dmmap=disabled -Dtests=disabled
+build "$B/freetype-2.15.0" "$B/freetype-build" -Dzlib=system -Dpng=disabled -Dharfbuzz=disabled \
+  -Dbrotli=disabled -Dbzip2=disabled -Dhvf=disabled -Dmmap=disabled -Dtests=disabled
 # HarfBuzz: matplotlib's own option list (extern/meson.build), shaping with FreeType only.
 # nofallback is HarfBuzz's own project default: it refuses every fallback, a local subproject
 # folder too, so it is stricter than nodownload, which would allow one.
