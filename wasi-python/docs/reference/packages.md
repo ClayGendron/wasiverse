@@ -56,7 +56,7 @@ matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip als
 | | imageio 2.38.1 | images and animated GIFs through Pillow |
 | labelled arrays | xarray 2026.9.0 | n-dimensional arrays with named dimensions and labels; netCDF3 through scipy |
 | PDF | pypdf 7.4.2 | read, extract text, merge, split, encrypt (RC4) |
-| | reportlab 5.0.1 | write PDFs: text, tables, charts, Unicode text, images |
+| | reportlab 5.2.0 | write PDFs: text, tables, charts, Unicode text, images |
 | | fpdf2 2.9.0 | write PDFs from text, tables, images, SVG and simple HTML; LGPL-3.0, its source in the zip |
 | | pdfplumber 0.11.10, pdfminer.six 20260107 | text, words with their positions, and tables from PDF pages |
 | documents | python-docx 1.2.0 | read and write Word `.docx` |

@@ -101,7 +101,7 @@ PACKAGES = {
     "scikit-learn": "1.9.1",
     # seaborn and reportlab: pure Python, seaborn from its sdist, reportlab its wheel
     "seaborn": "0.13.2",
-    "reportlab": "5.0.1",
+    "reportlab": "5.2.0",
     # statsmodels: the package, its bundled code and its public-domain datasets, under
     # its notice; its formula engine formulaic and formulaic's two requirements, pure wheels.
     "statsmodels": "0.15.0",
@@ -113,7 +113,7 @@ PACKAGES = {
     "python-docx": "1.2.0",
     "python-pptx": "1.0.2",
     # pdfplumber, its pure wheel, and pdfminer.six, which it pins exactly, from its sdist with its
-    # carried patch; xarray from its sdist, with the notices of the code it adapts
+    # carried patches; xarray from its sdist, with the notices of the code it adapts
     "pdfplumber": "0.11.10",
     "pdfminer-six": "20260107",
     "xarray": "2026.9.0",
@@ -216,7 +216,7 @@ WHEELS = {
     "cloudpickle": "cloudpickle-3.1.2-py3-none-any.whl",
     "threadpoolctl": "threadpoolctl-3.7.0-py3-none-any.whl",
     "narwhals": "narwhals-2.27.1-py3-none-any.whl",
-    "reportlab": "reportlab-5.0.1-py3-none-any.whl",  # its other parts are below
+    "reportlab": "reportlab-5.2.0-py3-none-any.whl",  # its other parts are below
     # statsmodels' formula engine
     "formulaic": "formulaic-1.2.2-py3-none-any.whl",
     "interface-meta": "interface_meta-2.0.1-py3-none-any.whl",
@@ -669,7 +669,7 @@ plotly/data/__init__.py states; the others state none:
 # its wheel's LICENSE. (file, words the block must hold, what the heading says.) Sarna's notice
 # heads seven files of reportlab/graphics/barcode/, named in the heading, outside the compared
 # bytes; the QR encoder's names the MIT licence, whose text follows it.
-REPORTLAB_WHEEL = "reportlab-5.0.1-py3-none-any.whl"
+REPORTLAB_WHEEL = "reportlab-5.2.0-py3-none-any.whl"
 SARNA_FILES = ("__init__", "code128", "code39", "code93", "common", "fourstate", "usps")
 REPORTLAB_NOTICES = (
     (

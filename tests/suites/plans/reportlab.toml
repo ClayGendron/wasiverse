@@ -5,7 +5,7 @@ package = "reportlab"
 driver = "package"
 grant = "/upstream-reportlab"
 test_source = true
-wheel = "reportlab-5.0.1-py3-none-any.whl"
+wheel = "reportlab-5.2.0-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "/tmp/work"
@@ -16,6 +16,7 @@ reason = "reportlab's own runner sets its output folder; its tests otherwise wri
 
 [tie_skips]
 "reportlab/lib/extformat.py" = "the wheel's build writes it; the sdist has no copy"
+"reportlab/lib/fontfinder.py" = "reportlab removed it from its source, and the wheel still holds an old copy, which the product's zip leaves out"
 
 [groups.reportlab-smoke]
 paths = ["tests/test_pdfgen_general.py", "tests/test_platypus_paragraphs.py"]
@@ -47,12 +48,6 @@ match = "expected str, bytes or os\\.PathLike object, not NoneType|^OSError:$|ch
 reason = "reportlab's tests find their data folder beside the installed package (testutils sets testsFolder from reportlab.__path__); the product's reportlab is in the zip, so it is None, and a test that walks reportlab's own folder finds a zip (README)"
 
 [[expected]]
-id = "no-font-folder"
-group = "reportlab-r"
-match = "ValueError: Font search path is empty!"
-reason = "the test looks through the system's folders of fonts, and the sandbox has none"
-
-[[expected]]
 id = "importlib-module-names"
 group = "reportlab-r"
 match = "'Tests\\.misc\\.l.*gTools_test\\.A' == 'loggingTools_test\\.A'|'tests\\.test_utils\\.X object' == 'test_utils\\.X object'|<FunctionWrapper at \\w+ for function at \\w+> is not None|No module named 'test_platypus_xref'"
@@ -81,7 +76,7 @@ reason = "the product's zip leaves reportlab's fonts out, and the test opens one
 [[expected]]
 id = "reportlab-fonts-not-shipped"
 group = "reportlab-r"
-match = "Can't open file \\\"Vera\\.ttf\\\"|KeyError: 'DarkGardenMK'|unknown encoding: EncodingWithoutVowels"
+match = "Can't open file \\\"Vera\\.ttf\\\"|KeyError: 'DarkGardenMK'|no afm found for faceName='DarkGardenMK'|unknown encoding: EncodingWithoutVowels"
 reason = "the product's zip leaves reportlab's fonts out, and the test opens one of them (Vera, DarkGardenMK, or the encoding its font file defines)"
 
 [[expected]]

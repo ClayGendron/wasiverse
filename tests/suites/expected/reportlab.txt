@@ -5,9 +5,6 @@ tests/test_platypus_paragraphs.py::ParagraphCorners::test_lele_img
 tests/test_platypus_paragraphs.py::ParagraphSplitTestCase::test0
 tests/test_platypus_paragraphs.py::ParagraphSplitTestCase::test1
 
-[reportlab-r/no-font-folder]
-tests/test_lib_utils.py::ImporterTestCase::test16
-
 [reportlab-r/importlib-module-names]
 tests/test_platypus_programming.py::PlatypusProgrammingTestCase::test2
 
@@ -27,7 +24,6 @@ tests/test_lib_utils.py::ImporterTestCase::test7
 tests/test_lib_utils.py::ImporterTestCase::test8
 tests/test_lib_utils.py::ImporterTestCase::test9
 tests/test_lib_utils.py::ImporterTestCase::testRecursiveImportErrors
-tests/test_paragraphs.py::ParagraphTestCase::test0
 tests/test_pdfgen_callback.py::CallBackTestCase::test0
 tests/test_platypus_images.py::PlatypusImagesTestCase::test0
 tests/test_platypus_tables.py::TablesTestCase::test1
@@ -49,7 +45,6 @@ tests/test_docstrings.py::DocstringTestCase::test0
 tests/test_docstrings.py::DocstringTestCase::test1
 tests/test_docstrings.py::DocstringTestCase::test2
 tests/test_docstrings.py::DocstringTestCase::test3
-tests/test_hello.py::HelloTestCase::test_rl_config_reset
 tests/test_pdfbase_encodings.py::FontEncodingTestCase::test0
 tests/test_pdfbase_encodings.py::TextEncodingTestCase::testStringWidth
 tests/test_pdfbase_encodings.py::TextEncodingTestCase::testUtf8Canvas

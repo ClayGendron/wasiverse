@@ -2,7 +2,6 @@ tests/test_docstrings.py::DocstringTestCase::test0
 tests/test_docstrings.py::DocstringTestCase::test1
 tests/test_docstrings.py::DocstringTestCase::test2
 tests/test_docstrings.py::DocstringTestCase::test3
-tests/test_hello.py::HelloTestCase::test_rl_config_reset
 tests/test_pdfbase_encodings.py::FontEncodingTestCase::test0
 tests/test_pdfbase_encodings.py::TextEncodingTestCase::testStringWidth
 tests/test_pdfbase_encodings.py::TextEncodingTestCase::testUtf8Canvas
