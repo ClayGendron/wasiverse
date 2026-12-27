@@ -139,9 +139,9 @@ DATA = {
     "sales.csv": paths.PROJECT / "fixtures" / "sales.csv",
     "swatch.png": paths.PROJECT / "fixtures" / "swatch.png",
 }
-# pyyaml publishes no cp315 wheel, so the oracle takes its pure tree from the pinned sdist, as the
-# guest does: nothing is built on the host.
-PURE_SDIST = "pyyaml-6.0.3.tar.gz"
+# pyyaml's wheels hold libyaml's C loaders, which the guest has none of, so the oracle takes its
+# pure tree from the pinned sdist, as the guest does: nothing is built on the host.
+PURE_SDIST = "pyyaml-6.0.5.tar.gz"
 VERSIONS = re.compile(r"versions( [\w-]+=\S+)+")
 
 

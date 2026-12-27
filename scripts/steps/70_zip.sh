@@ -153,11 +153,11 @@ for dir in "$CP"/cross-build/*; do
 done
 [ -n "$BUILD_PYTHON" ] || die "no build-Python under $CP/cross-build"
 TRIPLE=$(basename "$(dirname "$BUILD_PYTHON")")
-remove "$B/pyyaml-6.0.3" "$B/markupsafe-3.0.4" "$B/networkx-3.7" "$B/seaborn-0.13.2" \
+remove "$B/pyyaml-6.0.5" "$B/markupsafe-3.0.4" "$B/networkx-3.7" "$B/seaborn-0.13.2" \
   "$B/python_docx-1.2.0" "$B/python_pptx-1.0.2" "$B/pdfminer_six-20260107" "$B/xarray-2026.9.0" \
   "$B/cairosvg-2.9.1" "$B/plotly-7.1.0" "$B/folium-0.20.0" "$B/branca-0.8.2" "$B/holidays-0.109" \
   "$B/fpdf2-2.9.0" "$B/pure-install"
-for sdist in pyyaml-6.0.3 markupsafe-3.0.4 networkx-3.7 seaborn-0.13.2 python_docx-1.2.0 \
+for sdist in pyyaml-6.0.5 markupsafe-3.0.4 networkx-3.7 seaborn-0.13.2 python_docx-1.2.0 \
   python_pptx-1.0.2 pdfminer_six-20260107 xarray-2026.9.0 cairosvg-2.9.1 \
   plotly-7.1.0 folium-0.20.0 branca-0.8.2 holidays-0.109 fpdf2-2.9.0; do
   tar -xzf "$(pinned "$sdist.tar.gz")" -C "$B"
@@ -165,7 +165,7 @@ for sdist in pyyaml-6.0.3 markupsafe-3.0.4 networkx-3.7 seaborn-0.13.2 python_do
   patch_tree "$B/$sdist"
 done
 mkdir -p "$B/pure-install"
-cp -R "$B/pyyaml-6.0.3/lib/yaml" "$B/pure-install/yaml"
+cp -R "$B/pyyaml-6.0.5/lib/yaml" "$B/pure-install/yaml"
 cp -R "$B/markupsafe-3.0.4/src/markupsafe" "$B/pure-install/markupsafe"
 cp -R "$B/networkx-3.7/networkx" "$B/pure-install/networkx"
 cp -R "$B/seaborn-0.13.2/seaborn" "$B/pure-install/seaborn"
@@ -313,7 +313,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --metadata "$B/contourpy-1.4.0/PKG-INFO=contourpy" \
   --metadata "$B/lxml-6.1.3/PKG-INFO=lxml" \
   --metadata "$B/regex-2026.9.29/PKG-INFO=regex" \
-  --metadata "$B/pyyaml-6.0.3/PKG-INFO=yaml" \
+  --metadata "$B/pyyaml-6.0.5/PKG-INFO=yaml" \
   --metadata "$B/markupsafe-3.0.4/PKG-INFO=markupsafe" \
   --metadata "$B/networkx-3.7/PKG-INFO=networkx" \
   --entry-points "$B/networkx-3.7/PKG-INFO" "$B/networkx-3.7/networkx.egg-info/entry_points.txt" \

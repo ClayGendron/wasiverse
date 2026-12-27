@@ -230,3 +230,36 @@ def test_reportlabs_restricted_expressions_read_only_what_they_are_given(
         "a wide format": "BadCode",
         "a wide shift": "BadCode",
     }
+
+
+# A number in base 60 of 40,001 places, in 80 KB.
+A_LONG_BASE_60_NUMBER = """
+import yaml
+print(yaml.safe_load("190:20:30"))
+try:
+    print(type(yaml.safe_load("1" + ":1" * 40_000)).__name__)
+except yaml.constructor.ConstructorError as e:
+    print(type(e).__name__)
+"""
+# Each of 22 mappings merges the one before it twice, in less than 1 KB. A loader that keeps every
+# pair it merges ends with four million.
+MERGES_OF_MERGES = """
+import yaml
+lines = ["a0: &a0 {k: 7}"]
+lines += [f"a{i}: &a{i} {{<<: [*a{i - 1}, *a{i - 1}]}}" for i in range(1, 23)]
+print(yaml.safe_load("\\n".join(lines))["a22"])
+"""
+
+
+@pytest.mark.parametrize(
+    ("load", "out"),
+    [(A_LONG_BASE_60_NUMBER, "685230\nConstructorError\n"), (MERGES_OF_MERGES, "{'k': 7}\n")],
+    ids=["base-60", "merges"],
+)
+def test_a_yaml_file_costs_no_more_than_its_size_asks(
+    artifacts_ready: Path, load: str, out: str
+) -> None:
+    """pyyaml refuses a number in base 60 of 40,001 places and still reads a short one, and it
+    loads 22 mappings that each merge the last one twice, each in less than five billion units of
+    fuel."""
+    assert printed(python(load, max_fuel=5 * 10**9)) == out
