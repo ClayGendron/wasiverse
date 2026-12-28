@@ -296,9 +296,9 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned imageio-2.38.1-py3-none-any.whl)" \
   --wheel "$(pinned pytz-2026.6-py2.py3-none-any.whl)" \
   --wheel "$(pinned rich-15.0.0-py3-none-any.whl)" \
-  --wheel "$(pinned markdown_it_py-4.3.0-py3-none-any.whl)" \
+  --wheel "$(pinned markdown_it_py-4.4.0-py3-none-any.whl)" \
   --wheel "$(pinned mdurl-0.1.2-py3-none-any.whl)" \
-  --wheel "$(pinned pygments-2.21.0-py3-none-any.whl)" \
+  --wheel "$(pinned pygments-2.21.1-py3-none-any.whl)" \
   --wheel "$(pinned faker-40.54.0-py3-none-any.whl)" \
   --wheel "$(pinned xyzservices-2026.9.1-py3-none-any.whl)" \
   --wheel "$(pinned segno-1.6.6-py3-none-any.whl)" \

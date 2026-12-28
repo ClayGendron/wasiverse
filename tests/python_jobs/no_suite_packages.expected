@@ -34,7 +34,7 @@ frame 0 RGB (132, 132) c5d295355694e04b
 frame 1 RGB (132, 132) da3f905dfdd5b670
 frame 2 RGB (132, 132) 2854035f0df43767
 frame 3 RGB (132, 132) 5b78344ff96db1d7
-versions rich=15.0.0 markdown-it-py=4.3.0 mdurl=0.1.2 pygments=2.21.0
+versions rich=15.0.0 markdown-it-py=4.4.0 mdurl=0.1.2 pygments=2.21.1
 rich ansi 3930 cc42b368ee48dae1
 rich svg 27003 396c88dde204219e
 markdown html 231 14395aba762e877e
