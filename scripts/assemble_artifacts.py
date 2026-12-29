@@ -61,7 +61,7 @@ PACKAGES = {
     # lxml: the package and its two C libraries, linked in.
     "libxml2": "2.15.4",
     "libxslt": "1.1.45",
-    "lxml": "6.1.3",
+    "lxml": "6.2.1",
     # tier A: thirty pure-Python distributions, in the order they were chosen in
     "openpyxl": "3.1.5",
     "et-xmlfile": "2.0.0",
@@ -1867,7 +1867,7 @@ def main() -> None:
             for n, words in LIBXML2_NOTICES
         ],
         "libxslt": [("libxslt Copyright", (b / "libxslt-1.1.45" / "Copyright").read_bytes())],
-        "lxml": [(f"lxml {n}", (b / "lxml-6.1.3" / n).read_bytes()) for n in LXML_NOTICES],
+        "lxml": [(f"lxml {n}", (b / "lxml-6.2.1" / n).read_bytes()) for n in LXML_NOTICES],
         # Apache-2.0 headed by its CNRI derivation, then the modified file
         "regex": [
             ("regex LICENSE.txt", (b / "regex-2026.9.29" / "LICENSE.txt").read_bytes()),
