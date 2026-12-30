@@ -74,7 +74,7 @@ PACKAGES = {
     "webencodings": "0.6.1",
     "defusedxml": "0.7.1",
     "xmltodict": "1.0.4",
-    "pyyaml": "6.0.3",
+    "pyyaml": "6.0.5",
     "tomli-w": "1.2.0",
     "jinja2": "3.1.6",
     "markupsafe": "3.0.4",
@@ -1885,7 +1885,7 @@ def main() -> None:
         "statsmodels": statsmodels_parts(b / STATSMODELS_TOP, d),
         **{pkg: wheel_licences(d / wheel) for pkg, wheel in WHEELS.items()},
         # the sdists' notices from their trees
-        "pyyaml": [("PyYAML LICENSE", (b / "pyyaml-6.0.3" / "LICENSE").read_bytes())],
+        "pyyaml": [("PyYAML LICENSE", (b / "pyyaml-6.0.5" / "LICENSE").read_bytes())],
         "markupsafe": [
             ("MarkupSafe LICENSE.txt", (b / "markupsafe-3.0.4" / "LICENSE.txt").read_bytes())
         ],
