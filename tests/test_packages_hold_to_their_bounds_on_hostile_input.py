@@ -188,6 +188,49 @@ def test_a_pdfs_encoded_data_costs_no_more_than_its_size_asks(
     assert printed(python(decode, max_fuel=5 * 10**9)) == "True\n"
 
 
+# A tag of 50 attributes that never closes, in 353 bytes, as a line of its own and inside one. A
+# no-break space follows each value, and a reader that takes it both for a space and for a part of
+# the value tries every way to cut the tag.
+A_TAG_THAT_NEVER_CLOSES = """
+import html, io
+from markdown_it import MarkdownIt
+from rich.console import Console
+from rich.markdown import Markdown
+tag = "<b" + " a=x\\u00a0y" * 50 + "="
+for text in (tag, "x " + tag + " >"):
+    print(MarkdownIt().render(text) == "<p>" + html.escape(text) + "</p>\\n")
+console = Console(file=io.StringIO(), width=80, _environ={})
+console.print(Markdown(tag))
+print(console.file.getvalue().startswith("<b a=x"))
+"""
+
+
+def test_an_html_tag_in_markdown_costs_no_more_than_its_size_asks(artifacts_ready: Path) -> None:
+    """markdown-it-py, and rich through it, give a tag that never closes as text, in less than ten
+    billion units of fuel."""
+    assert printed(python(A_TAG_THAT_NEVER_CLOSES, max_fuel=10**10)) == "True\nTrue\nTrue\n"
+
+
+# A quote that no quote closes, then 60 backslashes. A lexer that can read a pair of them in two
+# ways tries every mix of the two.
+A_STRING_THAT_NEVER_CLOSES = """
+from pygments import lex
+from pygments.lexers import get_lexer_by_name
+code = '"' + chr(92) * 60 + chr(10)
+print("".join(text for _, text in lex(code, get_lexer_by_name("LANGUAGE"))) == code)
+"""
+
+
+@pytest.mark.parametrize("language", ["scala", "smithy"])
+def test_a_string_that_never_closes_costs_pygments_no_more_than_its_size_asks(
+    artifacts_ready: Path, language: str
+) -> None:
+    """Pygments reads 62 characters of a language to the end, in less than ten billion units of
+    fuel, where the string they open has no end."""
+    code = A_STRING_THAT_NEVER_CLOSES.replace("LANGUAGE", language)
+    assert printed(python(code, max_fuel=10**10)) == "True\n"
+
+
 # The expression is someone else's. `price` is all the program passes it, and a function leads to
 # the module it is from, and so to everything that module holds.
 UNTRUSTED_EXPRESSIONS = """

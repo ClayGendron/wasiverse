@@ -110,9 +110,9 @@ dependencies = [
     # brings requests, which no job reaches.
     "pytz==2026.6",
     "rich==15.0.0",
-    "markdown-it-py==4.3.0",
+    "markdown-it-py==4.4.0",
     "mdurl==0.1.2",
-    "pygments==2.21.0",
+    "pygments==2.21.1",
     "faker==40.54.0",
     "folium==0.20.0",
     "branca==0.8.2",

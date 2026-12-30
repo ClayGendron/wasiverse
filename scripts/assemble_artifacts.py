@@ -137,9 +137,9 @@ PACKAGES = {
     # folium and branca from their sdists, each with its carried patch
     "pytz": "2026.6",
     "rich": "15.0.0",
-    "markdown-it-py": "4.3.0",
+    "markdown-it-py": "4.4.0",
     "mdurl": "0.1.2",
-    "pygments": "2.21.0",
+    "pygments": "2.21.1",
     "faker": "40.54.0",
     "folium": "0.20.0",
     "branca": "0.8.2",
@@ -229,9 +229,9 @@ WHEELS = {
     # each with more notices below
     "pytz": "pytz-2026.6-py2.py3-none-any.whl",
     "rich": "rich-15.0.0-py3-none-any.whl",
-    "markdown-it-py": "markdown_it_py-4.3.0-py3-none-any.whl",
+    "markdown-it-py": "markdown_it_py-4.4.0-py3-none-any.whl",
     "mdurl": "mdurl-0.1.2-py3-none-any.whl",
-    "pygments": "pygments-2.21.0-py3-none-any.whl",
+    "pygments": "pygments-2.21.1-py3-none-any.whl",
     "faker": "faker-40.54.0-py3-none-any.whl",
     "xyzservices": "xyzservices-2026.9.1-py3-none-any.whl",
     # pydantic and the two it imports beside typing-extensions
@@ -565,7 +565,7 @@ PURE_NOTICES = {
         ("pygments/lexers/robotframework.py", 11, 23, ("Nokia Siemens Networks", "Apache")),
         ("pygments/styles/solarized.py", 5, 8, ("Solarized", "licensed under MIT")),
         ("pygments/formatters/terminal256.py", 7, 9, ("xterm256-conv", "Wolfgang Frisch")),
-        ("pygments/lexers/configs.py", 1130, 1130, ("adapted from CPython's tomllib",)),
+        ("pygments/lexers/configs.py", 1165, 1165, ("adapted from CPython's tomllib",)),
     ),
     "faker": (
         ("faker/providers/geo/__init__.py", 13, 13, ("geonames.org", "Attribution 3.0")),
@@ -1636,9 +1636,9 @@ def pygments_parts(d: Path) -> list[tuple[str, bytes]]:
     apache = f"wasi-libc-{LINE['WASI_LIBC_COMMIT']}-LICENSE-APACHE"  # the plain Apache-2.0 text
     wheel = WHEELS["pygments"]
     with zipfile.ZipFile(io.BytesIO(pinned_bytes(d, wheel))) as z:
-        authors = z.read("pygments-2.21.0.dist-info/licenses/AUTHORS")
+        authors = z.read("pygments-2.21.1.dist-info/licenses/AUTHORS")
     return [
-        (f"{wheel}: pygments-2.21.0.dist-info/licenses/AUTHORS", authors),
+        (f"{wheel}: pygments-2.21.1.dist-info/licenses/AUTHORS", authors),
         *pure_notice_parts(d, "pygments"),
         ("pygments/lexers/configs.py and CPython's tomllib", PYGMENTS_TOMLLIB_NOTICE.encode()),
         (

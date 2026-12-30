@@ -70,8 +70,8 @@ matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip als
 | | defusedxml 0.7.1 | parse untrusted XML, refusing entity tricks |
 | | xmltodict 1.0.4 | XML to dicts and back |
 | text formats | pyyaml 6.0.5 | YAML |
-| terminal text | rich 15.0.0, markdown-it-py 4.3.0, mdurl 0.1.2 | tables, panels, trees, Markdown and pretty values, as text, HTML or SVG |
-| | Pygments 2.21.0 | syntax highlighting as HTML, terminal text and more |
+| terminal text | rich 15.0.0, markdown-it-py 4.4.0, mdurl 0.1.2 | tables, panels, trees, Markdown and pretty values, as text, HTML or SVG |
+| | Pygments 2.21.1 | syntax highlighting as HTML, terminal text and more |
 | | tomli-w 1.2.0 | write TOML (the stdlib's `tomllib` reads it) |
 | | jinja2 3.1.6, markupsafe 3.0.4 | templates, HTML escaping |
 | | tabulate 0.10.0 | text tables; `df.to_markdown()` |
