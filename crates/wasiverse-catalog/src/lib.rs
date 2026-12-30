@@ -907,15 +907,14 @@ guest_role = "plain"
     #[test]
     fn every_embedded_program_is_downloaded_from_the_release_it_names() {
         let m = CatalogManifest::embedded().expect("embedded manifest must parse");
+        // Programs come from a release of wasiverse, or from a release of programs alone.
+        let is_a_release =
+            |tag: &str| tag.starts_with("wasiverse-v") || tag.starts_with("programs-");
+        assert!(is_a_release(&m.release_tag), "{}", m.release_tag);
         assert!(!m.programs.is_empty());
         for prog in &m.programs {
-            // Programs come from a release of wasiverse, or from a release of programs alone.
             let tag = prog.release_tag.as_deref().unwrap_or_default();
-            assert!(
-                tag.starts_with("wasiverse-v") || tag.starts_with("programs-"),
-                "program {} names the release {tag:?}",
-                prog.name
-            );
+            assert!(is_a_release(tag), "program {} names {tag:?}", prog.name);
             let guest = prog.primary_guest_file().expect("primary guest file");
             assert_eq!(
                 m.asset_url(prog, guest, None),

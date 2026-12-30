@@ -31,6 +31,7 @@ from tests._fixtures import (
     TEST_ARTIFACTS_DIR,
     _wasiverse_test_env,
     artifacts_ready,
+    release_tag,
 )
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
@@ -93,13 +94,13 @@ def _install_toy(
     (folder / tag / "toy-reactor.wasm").write_bytes(reactor)
     (folder / tag / "toy.wasm").write_bytes(command)
     if beside_python:
-        staged = TEST_ARTIFACTS_DIR / tag / "python"
-        (folder / tag / "python").mkdir()
-        for f in staged.iterdir():
+        kept = Path(release_tag("python"), "python")
+        (folder / kept).mkdir(parents=True)
+        for f in (TEST_ARTIFACTS_DIR / kept).iterdir():
             try:
-                os.link(f, folder / tag / "python" / f.name)
+                os.link(f, folder / kept / f.name)
             except OSError:
-                shutil.copyfile(f, folder / tag / "python" / f.name)
+                shutil.copyfile(f, folder / kept / f.name)
     monkeypatch.setenv("WASIVERSE_STORE", str(folder))
     shas = (hashlib.sha256(reactor).hexdigest(), hashlib.sha256(command).hexdigest())
     _with_program(monkeypatch, _toy_entry(*shas, snapshots=snapshots))

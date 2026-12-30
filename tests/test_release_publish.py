@@ -1094,13 +1094,39 @@ def test_a_manifest_its_release_published_passes(tmp_path: Path) -> None:
     assert done.stdout.startswith("committed pins: ")
 
 
+def with_another_reactor(manifest: str) -> str:
+    """The manifest with another digest pinned for JavaScript's reactor."""
+    old = 'local_path = "js/js-reactor.wasm"\nasset_name = "js-reactor.wasm.zst"\nsha256 = "'
+    assert old in manifest
+    start = manifest.index(old) + len(old)
+    return manifest[:start] + "0" * 64 + manifest[start + 64 :]
+
+
+def test_each_program_is_held_to_the_release_it_names(tmp_path: Path) -> None:
+    """Of two releases that differ in JavaScript's reactor, only the one JavaScript names counts."""
+    text = COMMITTED.read_text(encoding="utf-8")
+    folders = []
+    for name, manifest in (("same", text), ("other", with_another_reactor(text))):
+        (tmp_path / name).mkdir()
+        folders.append(published_release(tmp_path / name, manifest))
+    same, other = folders
+    named = re.compile(r'(?m)^(name = "js"\n(?:.+\n)*?release_tag = )"[^"]+"$')
+    two, moved = named.subn(r'\1"programs-of-js"', text)
+    assert moved == 1
+    catalog = committed_copy(tmp_path, two)
+    for js, rest, code in ((same, other, 0), (other, same, 1)):
+        args = ["check", "--manifest", str(catalog), "--release", f"programs-of-js={js}"]
+        for tag in COMMITTED_TAGS:
+            args += ["--release", f"{tag}={rest}"]
+        done = run_script("committed_pins", *args)
+        assert done.returncode == code, done.stderr
+        assert ("js js/js-reactor.wasm: sha256" in done.stderr) == bool(code)
+
+
 def test_one_changed_pin_fails_and_names_its_file(tmp_path: Path) -> None:
     text = COMMITTED.read_text(encoding="utf-8")
     release = published_release(tmp_path, text)
-    old = 'local_path = "js/js-reactor.wasm"\nasset_name = "js-reactor.wasm.zst"\nsha256 = "'
-    assert old in text
-    start = text.index(old) + len(old)
-    changed = text[:start] + "0" * 64 + text[start + 64 :]
+    changed = with_another_reactor(text)
     done = check_pins(committed_copy(tmp_path, changed), release)
     assert done.returncode == 1
     assert "js js/js-reactor.wasm: sha256" in done.stderr

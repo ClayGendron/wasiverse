@@ -35,7 +35,7 @@ AMBIENT = (
 
 
 def release_paths() -> set[str]:
-    """Where the catalog looks for each program's files: under the release that program names."""
+    """The path of each program's files at the catalog's address, under the release it names."""
     catalog = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
     return {
         f"/{prog.get('release_tag') or catalog['release_tag']}/{f['asset_name']}"

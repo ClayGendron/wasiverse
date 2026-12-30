@@ -664,7 +664,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 |---|---|
 | `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps 16 slots ready, each for a run or an open session of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach. `trust_copied_cache` loads a cache copied from another folder or host |
 | `Cache` | Where compiled programs are kept. `Cache::Default` is `$WASIVERSE_CACHE` or your platform's folder, `Cache::Folder(path)` is a folder of yours, and `Cache::Off` compiles each program at its first use in the process |
-| `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
+| `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names the release of each program that names none of its own |
 | `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |
 | `DownloadedFile` | A file a download fetched, or found in place, and checked against its pin. It holds `program`, `role`, `path`, `sha256`, and `size_bytes` |
 | `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, `displays_truncated`, and `peak_memory_bytes` |

@@ -28,7 +28,7 @@ impl Catalog {
             .map_err(|e| Error::Store(StoreError(wasiverse_store::Error::Catalog(e))))
     }
 
-    /// The release the catalog's programs come from, such as `wasiverse-v0.1.0`.
+    /// The release of each program that names none of its own, such as `wasiverse-v0.1.0`.
     pub fn release_tag(&self) -> &str {
         &self.0.release_tag
     }
