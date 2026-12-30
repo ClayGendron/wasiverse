@@ -59,11 +59,39 @@ print(json.dumps(out))
 """
 )
 
+# The box of the page's one font is object 5, which is a reference to object 5.
+A_FONTS_BOX_THAT_REFERS_TO_ITSELF = (
+    MAKE_PDF
+    + """
+import pdfplumber
+from pdfminer.high_level import extract_text
+fonts = b"<< /Font << /F1 6 0 R >> >>"
+font = (b"<< /Type /Font /Subtype /Type1 /BaseFont /T /FirstChar 72 /LastChar 111 /Widths ["
+        + b"500 " * 40 + b"] /FontDescriptor << /Type /FontDescriptor /FontName /T /Flags 32"
+        b" /FontBBox 5 0 R /Ascent 800 /Descent -200 >> >>")
+file = pdf(CATALOG, PAGES, PAGE % fonts, stream(b"", b"BT /F1 12 Tf 10 50 Td (Hello) Tj ET"),
+           b"5 0 R", font)
+out = {"pdfminer": extract_text(file).strip()}
+file.seek(0)
+with pdfplumber.open(file) as p:
+    out["pdfplumber"] = p.pages[0].extract_text()
+print(json.dumps(out))
+"""
+)
 
-def test_a_pdf_object_that_refers_to_itself_does_not_hold_up_the_run(artifacts_ready: Path) -> None:
+
+@pytest.mark.parametrize(
+    "read",
+    [A_REFERENCE_TO_ITSELF, A_FONTS_BOX_THAT_REFERS_TO_ITSELF],
+    ids=["a font", "a font's box"],
+)
+def test_a_pdf_object_that_refers_to_itself_does_not_hold_up_the_run(
+    artifacts_ready: Path, read: str
+) -> None:
     """pdfminer.six and pdfplumber read the text of a small PDF whose page names two fonts that are
-    only references to themselves, in less than five billion units of fuel."""
-    assert python_json(A_REFERENCE_TO_ITSELF, max_fuel=5 * 10**9) == {
+    only references to themselves, or a font whose box is one, in less than five billion units of
+    fuel."""
+    assert python_json(read, max_fuel=5 * 10**9) == {
         "pdfminer": "Hello",
         "pdfplumber": "Hello",
     }
@@ -92,6 +120,32 @@ def test_an_images_name_in_a_pdf_cannot_leave_the_folder_it_is_saved_in(
     printed(python(IMAGES, root=tmp_path))
     saved = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file())
     assert [p.parent.as_posix() for p in saved] == ["work/images"] * 3, saved
+
+
+# One image is named for the folder above, and one for a file there as Windows writes it, where
+# `#5C` stands for a backslash.
+IMAGES_NAMED_FOR_THE_FOLDER_ABOVE = (
+    MAKE_PDF
+    + """
+from pdfminer.high_level import extract_text_to_fp
+os.makedirs("/work/images")
+names = b"<< /XObject << /.. 5 0 R /..#5Cback 5 0 R >> >>"
+file = pdf(CATALOG, PAGES, PAGE % names, stream(b"", b"/.. Do /..#5Cback Do"),
+           stream(b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray"
+                  b" /BitsPerComponent 8 /Filter /DCTDecode", b"not a real JPEG"))
+extract_text_to_fp(file, io.StringIO(), output_dir="/work/images")
+"""
+)
+
+
+def test_an_image_named_for_the_folder_above_gets_a_plain_name(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """pdfminer.six gives an image called `..` a name of its own, and keeps only the last part of a
+    name with a backslash in it."""
+    printed(python(IMAGES_NAMED_FOR_THE_FOLDER_ABOVE, root=tmp_path))
+    saved = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file())
+    assert saved == ["work/images/back.jpg", "work/images/image.jpg"]
 
 
 # The folder already holds a link under the name the image's file would take. The link leads to a
@@ -247,6 +301,7 @@ for name, expression in {
     "format_map": "str.format_map('{f.__globals__[secret]}', dict(f=price))",
     "a text's format_map": "'{f.__globals__[secret]}'.format_map(dict(f=price))",
     "a wide format": "'%99999999s' % 1",
+    "a width passed beside the value": "'%*d' % (10**9, 1)",
     "a wide shift": "1 << 9999",
 }.items():
     try:
@@ -271,6 +326,7 @@ def test_reportlabs_restricted_expressions_read_only_what_they_are_given(
         "format_map": "BadCode",
         "a text's format_map": "BadCode",
         "a wide format": "BadCode",
+        "a width passed beside the value": "BadCode",
         "a wide shift": "BadCode",
     }
 
