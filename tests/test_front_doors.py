@@ -21,6 +21,7 @@ from tests._fixtures import (
     REPO_ROOT,
     TEST_CACHE_DIR,
     absent,
+    release_tag,
     require_built_guest,
     require_javascript,
 )
@@ -29,7 +30,6 @@ from tests._install import (
     built_example,
     clean_env,
     current_install,  # noqa: F401 - a fixture, requested by name
-    release_tag,
     serving,
 )
 
@@ -116,7 +116,7 @@ def test_a_program_one_surface_downloads_is_found_by_the_others_with_no_request(
         env = _env(store, server.url)
         _download(downloader, env, tmp_path)
         assert server.hits == 2
-        assert (store / release_tag() / "jq" / "jq.wasm").is_file()
+        assert (store / release_tag("jq") / "jq" / "jq.wasm").is_file()
         for runner in SURFACES:
             done = _run_jq(runner, env, tmp_path)
             assert (runner, done.returncode, done.stdout) == (runner, 0, b"3\n"), done.stderr

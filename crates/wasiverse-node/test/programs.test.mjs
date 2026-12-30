@@ -43,7 +43,21 @@ const FIELDS = [
 ];
 
 fs.mkdirSync(TEST_CACHE, { recursive: true, mode: 0o700 });
-const releaseTag = /^release_tag = "([^"]+)"$/m.exec(fs.readFileSync(MANIFEST, "utf8"))[1];
+
+// The release each program's files come from, and the path the catalog looks for each file at.
+const releaseTags = {};
+const releasePaths = new Set();
+{
+  const [head, ...programs] = fs.readFileSync(MANIFEST, "utf8").split(/^\[\[programs\]\]$/m);
+  const tagIn = (text) => /^release_tag = "([^"]+)"$/m.exec(text)?.[1];
+  for (const program of programs) {
+    const tag = tagIn(program) ?? tagIn(head);
+    releaseTags[/^name = "([^"]+)"$/m.exec(program)[1]] = tag;
+    for (const [, asset] of program.matchAll(/^asset_name = "([^"]+)"$/gm)) {
+      releasePaths.add(`/${tag}/${asset}`);
+    }
+  }
+}
 
 // Each program's own keys as the manifest writes them, read line by line: the values the
 // catalog's fields come from are JSON as well as TOML (strings, numbers, booleans, arrays).
@@ -89,10 +103,8 @@ function serveGuests() {
   server.http = http.createServer((req, res) => {
     server.hits += 1;
     server.paths.push(req.url);
-    const prefix = `/${releaseTag}/`;
-    const name = req.url.startsWith(prefix) ? req.url.slice(prefix.length) : "";
-    const file = path.join(GUESTS_DIR, name);
-    if (!name || name.includes("/") || !fs.existsSync(file)) {
+    const file = path.join(GUESTS_DIR, path.posix.basename(req.url));
+    if (!releasePaths.has(req.url) || !fs.existsSync(file)) {
       res.writeHead(404, { "Content-Length": 0 });
       res.end();
       return;
@@ -316,7 +328,7 @@ function pythonStore() {
   }
   const store = freshStore();
   for (const [local, staged] of Object.entries(PYTHON_SET)) {
-    const target = path.join(store, releaseTag, local);
+    const target = path.join(store, releaseTags.python, local);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     // A hard link: the store's files are opened without following a symbolic link.
     fs.linkSync(path.join(ARTIFACTS_DIR, staged), target);

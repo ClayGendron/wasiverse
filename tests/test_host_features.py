@@ -13,7 +13,6 @@ import asyncio
 import hashlib
 import os
 import shutil
-import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -27,6 +26,7 @@ from tests._fixtures import (
     _wasiverse_test_env,
     artifacts_ready,
     python_from_this_tree,
+    release_tag,
     require_staged_python_set,
 )
 from tests._stored_modules import SyncProvider
@@ -72,8 +72,7 @@ def set_without_local_imports(tmp_path_factory: pytest.TempPathFactory) -> Path:
     store keeps it, under the release; the large files are hard links where the disk allows."""
     staged = require_staged_python_set()
     store = tmp_path_factory.mktemp("set-without-local-imports")
-    release = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text())["release_tag"]
-    doctored = store / release / "python"
+    doctored = store / release_tag("python") / "python"
     doctored.mkdir(parents=True)
     for name in LARGE:
         _link_or_copy(staged / name, doctored / name)
@@ -109,8 +108,7 @@ def store_without_local_imports(
 
     from wasiverse import _artifacts
 
-    release = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text())["release_tag"]
-    folder = set_without_local_imports / release / "python"
+    folder = set_without_local_imports / release_tag("python") / "python"
     cat = _artifacts._catalog()
     programs = copy.deepcopy(cat.programs)
     by_name: dict[str, dict[str, object]] = {}

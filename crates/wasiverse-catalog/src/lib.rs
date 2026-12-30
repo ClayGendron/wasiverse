@@ -905,22 +905,24 @@ guest_role = "plain"
     }
 
     #[test]
-    fn embedded_manifest_release_tags_and_asset_urls_align() {
+    fn every_embedded_program_is_downloaded_from_the_release_it_names() {
         let m = CatalogManifest::embedded().expect("embedded manifest must parse");
-        assert_eq!(m.release_tag, "wasiverse-v0.1.0");
+        assert!(!m.programs.is_empty());
         for prog in &m.programs {
-            let guest = prog.primary_guest_file().expect("primary guest file");
-            let url = m.asset_url(prog, guest, None);
-            assert_eq!(
-                prog.release_tag.as_deref(),
-                Some("wasiverse-v0.1.0"),
-                "program {} must align with unified release tag",
+            // Programs come from a release of wasiverse, or from a release of programs alone.
+            let tag = prog.release_tag.as_deref().unwrap_or_default();
+            assert!(
+                tag.starts_with("wasiverse-v") || tag.starts_with("programs-"),
+                "program {} names the release {tag:?}",
                 prog.name
             );
-            assert!(
-                url.contains("/releases/download/wasiverse-v0.1.0/"),
-                "unexpected {} asset URL: {url}",
-                prog.name
+            let guest = prog.primary_guest_file().expect("primary guest file");
+            assert_eq!(
+                m.asset_url(prog, guest, None),
+                format!(
+                    "https://github.com/ClayGendron/wasiverse/releases/download/{tag}/{}",
+                    guest.asset_name
+                )
             );
             if prog.name == "python" {
                 assert!(prog.file_by_role("manifest").is_some());

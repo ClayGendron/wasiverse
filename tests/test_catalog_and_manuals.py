@@ -77,15 +77,17 @@ def stub_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 def _place(root: Path, names: tuple[str, ...]) -> None:
-    """Write each named file where the store keeps it: under the release, at its catalog path."""
+    """Write each named file where the store keeps it: under its program's release."""
     manifest = _manifest()
     where = {
-        Path(str(f["local_path"])).name: str(f["local_path"])
+        Path(str(f["local_path"])).name: Path(
+            str(p.get("release_tag") or manifest["release_tag"]), str(f["local_path"])
+        )
         for p in manifest["programs"]
         for f in p["files"]
     }
     for name in names:
-        path = root / str(manifest["release_tag"]) / where[name]
+        path = root / where[name]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"not the pinned bytes of " + name.encode())
 
