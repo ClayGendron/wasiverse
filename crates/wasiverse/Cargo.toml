@@ -75,6 +75,9 @@ tempfile.workspace = true
 wat.workspace = true
 zstd.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc.workspace = true
+
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/wasiverse-v{ version }/wasiverse-{ version }-{ target }.tar.gz"
 bin-dir = "{ bin }{ binary-ext }"

@@ -96,7 +96,7 @@ def test_no_file_of_the_python_set_names_a_build_folder() -> None:
 
 def _in_the_store(path: Path, folder: Path) -> bool:
     """A file the tests' store keeps under a release folder: a link to a file checked as itself."""
-    return path.relative_to(folder).parts[0].startswith("wasiverse-v")
+    return path.relative_to(folder).parts[0].startswith(("wasiverse-v", "programs-"))
 
 
 def test_no_file_of_a_built_program_names_a_build_folder() -> None:

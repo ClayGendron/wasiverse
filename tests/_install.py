@@ -34,8 +34,14 @@ AMBIENT = (
 )
 
 
-def release_tag() -> str:
-    return str(tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["release_tag"])
+def release_paths() -> set[str]:
+    """The path of each program's files at the catalog's address, under the release it names."""
+    catalog = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
+    return {
+        f"/{prog.get('release_tag') or catalog['release_tag']}/{f['asset_name']}"
+        for prog in catalog["programs"]
+        for f in prog["files"]
+    }
 
 
 def program_files(name: str) -> list[dict[str, object]]:
@@ -48,7 +54,7 @@ def program_files(name: str) -> list[dict[str, object]]:
 
 class GuestServer:
     """Serves `<tag>/<asset>` from a folder (the built guests, unless another is given) and counts
-    every request. The tag is the catalog's release unless another is given."""
+    every request. With no tag given, each file is where the catalog looks for it."""
 
     def __init__(self, folder: Path = GUESTS_DIR, tag: str | None = None) -> None:
         self.folder = folder
@@ -56,17 +62,17 @@ class GuestServer:
         self.paths: list[str] = []
         lock = threading.Lock()
         outer = self
-        tag = tag or release_tag()
+        paths = set() if tag else release_paths()
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
                 with lock:
                     outer.hits += 1
                     outer.paths.append(self.path)
-                prefix = f"/{tag}/"
-                name = self.path[len(prefix) :] if self.path.startswith(prefix) else ""
+                release, _, name = self.path.rpartition("/")
+                known = release == f"/{tag}" if tag else self.path in paths
                 path = outer.folder / name
-                if not name or "/" in name or not path.is_file():
+                if not known or not name or not path.is_file():
                     self.send_response(404)
                     self.send_header("Content-Length", "0")
                     self.end_headers()

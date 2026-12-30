@@ -9,7 +9,7 @@ diff --git a/tests/__init__.py b/tests/__init__.py
  import sys
  import tempfile
  import time
-@@ -43,6 +42,8 @@
+@@ -44,6 +43,8 @@
  
  
  def _get_data_from_url(url: str) -> bytes:

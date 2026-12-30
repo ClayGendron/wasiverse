@@ -12,7 +12,8 @@ carries the fix.
   order. A unified diff in `git diff` form, paths relative to the tree's top.
 - Its pull request: a draft kept outside the repository under the same `<top>/NNNN-<slug>`
   name, as a `.md` file with six header lines (`Project`, `Against`, `Status`, `Title`, `Files`,
-  `Why we carry it`) and the text for the upstream maintainers.
+  `Why we carry it`) and the text for the upstream maintainers. A fix that is already open upstream
+  needs no draft. Its patch is that pull request, cut to the files the program ships.
 
 `scripts/steps/apply_patches.sh` applies a tree's patches right after its step unpacks it, and
 the judge applies them the same way to check that each tree is its tarball plus exactly these.
@@ -29,7 +30,7 @@ judge's `patch_errors` names any of these, reading each patch as git reads it (`
 --numstat` and `--summary`), so a section git would apply cannot hide from it.
 
 A `released <version>` status writes the version as the pinned file name does: `2.5.4` for
-`numpy-2.5.4`, `3540100` for `sqlite-autoconf-3540100`.
+`numpy-2.5.4`, `3550000` for `sqlite-autoconf-3550000`.
 
 ## Licence
 

@@ -64,8 +64,12 @@ impl Demo {
 
     /// A catalog whose `demo` prints a line and exits with `code`.
     fn with_code(code: u32) -> Self {
+        Self::of(guest_wasm(code))
+    }
+
+    /// A catalog whose `demo` is `wasm`.
+    fn of(wasm: Vec<u8>) -> Self {
         let tmp = TempDir::new().unwrap();
-        let wasm = guest_wasm(code);
         let asset = zstd::stream::encode_all(wasm.as_slice(), 3).unwrap();
         let wasm_sha = sha256_hex(&wasm);
         let asset_sha = sha256_hex(&asset);
@@ -448,6 +452,54 @@ fn compile_out_is_refused_in_a_cache_folder_by_any_spelling() {
         let got = compile_to(&wasm, &out, &by_option, None);
         assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
         assert!(out.is_file());
+    }
+}
+
+/// The file `--wasm` names may be any file of the host's. One that is no WebAssembly module is
+/// refused in words that show none of its bytes, by a run and by a compile.
+#[test]
+fn a_file_that_is_no_module_is_refused_with_none_of_its_bytes() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let secret = tmp.path().join("secret.env");
+    std::fs::write(&secret, "password=hunter2").unwrap();
+    let ran = cmd()
+        .args(["run", "--wasm", secret.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let compiled = compile_to(&secret, &tmp.path().join("x.cwasm"), &[], None);
+    for got in [ran, compiled] {
+        let said = text(&got.stderr);
+        assert_eq!(got.status.code(), Some(1), "{said}");
+        assert!(said.contains("it is not a WebAssembly module"), "{said}");
+        assert!(!said.contains("0x70") && !said.contains("pass"), "{said}");
+    }
+}
+
+/// The folders on the way to `--out` that are not there are made for this user alone, whatever
+/// mask new files get. Many systems let a user's group write a new folder, and a compiled program
+/// is never written where someone else could change it, so a folder made so would be refused.
+#[cfg(unix)]
+#[test]
+fn compile_out_makes_its_folders_for_the_user_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let wasm = tmp.path().join("other.wasm");
+    std::fs::write(&wasm, guest_wasm(7)).unwrap();
+    for mask in ["022", "002", "000"] {
+        let first = tmp.path().join(mask);
+        let out = first.join("deeper").join("x.cwasm");
+        let got = Command::new("sh")
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "sh", mask])
+            .arg(env!("CARGO_BIN_EXE_wasiverse"))
+            .args(["compile", "--wasm", wasm.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(got.status.code(), Some(0), "{mask}: {}", text(&got.stderr));
+        for made in [&first, &first.join("deeper")] {
+            let mode = made.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{mask}: {}", made.display());
+        }
     }
 }
 
@@ -1511,6 +1563,46 @@ fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits(
                 text(&got.stderr)
             );
         }
+    }
+}
+
+/// Each command that may compile a program of a catalog of the caller's own holds it to the
+/// limits, and `compile` with a limit lifted puts it where every later run finds it.
+#[test]
+fn each_command_that_compiles_another_catalogs_program_holds_it_to_the_compile_limits() {
+    let demo = Demo::of(many_branches());
+    let folder = demo.tmp.path().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
+    let from = folder.to_str().unwrap().to_string();
+    let download = |more: &[&str]| {
+        let mut c = demo.cmd("download", &["demo", "--from", &from]);
+        c.args(more).output().unwrap()
+    };
+    let compile = |limits: &[&str]| {
+        let mut c = demo.cmd("compile", &["--program", "demo"]);
+        c.args(limits).output().unwrap()
+    };
+    let run = |limits: &[&str]| demo.cmd("run", limits).arg("demo").output().unwrap();
+
+    assert_eq!(download(&[]).status.code(), Some(0));
+    for got in [download(&["--compile"]), compile(&[]), run(&[])] {
+        assert_eq!(got.status.code(), Some(1), "{}", text(&got.stderr));
+        let said = text(&got.stderr);
+        assert!(
+            said.contains("over --max-wasm-function-cost (1000)"),
+            "{said}"
+        );
+    }
+    let small = ["--max-wasm-bytes", "100"];
+    for got in [compile(&small), run(&small)] {
+        let said = text(&got.stderr);
+        assert!(said.contains("over --max-wasm-bytes (100)"), "{said}");
+    }
+    let lifted = compile(&["--max-wasm-function-cost", "none"]);
+    assert_eq!(lifted.status.code(), Some(0), "{}", text(&lifted.stderr));
+    for got in [download(&["--compile"]), compile(&[]), run(&[])] {
+        assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
     }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@wasiverse/native-windows-aarch64",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "The wasiverse command and native addon for Windows aarch64",
   "license": "Apache-2.0",
   "homepage": "https://claygendron.github.io/wasiverse/",

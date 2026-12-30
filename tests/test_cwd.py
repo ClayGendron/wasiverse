@@ -619,3 +619,24 @@ def test_no_program_loads_code_from_its_working_directory(v: Variant, catalog: P
     assert PLANTED not in done.stdout + done.stderr
     assert b"ok" in done.stdout
     assert not [c for c in provider.calls if c[0] == "read" and c[1] in files], provider.calls
+
+
+def test_an_empty_name_names_no_file_and_the_working_folder_keeps_its_plain_name(
+    artifacts_ready: Path,
+) -> None:
+    """As on Linux, in the Python program: an empty name is not the working folder's."""
+    code = """
+import os
+os.makedirs("/a/b")
+os.chdir("/a/b")
+os.chdir("..")
+print(os.getcwd())
+for call in (open, os.stat, os.listdir, os.mkdir, os.remove):
+    try:
+        call("")
+        print("no error")
+    except OSError as e:
+        print(type(e).__name__)
+"""
+    done = wasiverse.run("python", ["-c", code], root=True)
+    assert done.stdout.decode().split() == ["/a"] + ["FileNotFoundError"] * 5, done

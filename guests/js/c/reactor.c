@@ -1,7 +1,8 @@
 /* js-reactor.wasm's entry points: the JavaScript program kept alive across the turns of a session.
  *
- *   _initialize   the C constructors, once. An instance whose memory was copied from a snapshot
- *                 holds their results already, and its _initialize does nothing.
+ *   _initialize   the C constructors, once. The program as built holds their results, and the
+ *                 runtime with its bootstrap, so its _initialize does nothing, and nor does that
+ *                 of an instance whose memory was copied from a snapshot.
  *   turn          one turn: code from host_alloc'd memory, evaluated as a global script with
  *                 top-level await. A turn's let, const, class, and function declarations are
  *                 seen by the next. Its last value, when not undefined, is printed as console.log
@@ -18,20 +19,21 @@
  * nothing will settle ends the turn with 256 plus 13, as Node ends a script, so no later turn can
  * resume it. -1 refuses the call and runs no JavaScript.
  *
- * The first turn enters the working directory the host names and makes the runtime; the runtime
- * reads its arguments and environment there. The same program built as a command, js.wasm, runs
- * one script per instance; this module never runs main. */
+ * The first turn enters the working directory the host names, and takes its arguments and
+ * environment there. The same program built as a command, js.wasm, runs one script per instance
+ * (command.c). */
 #include "quickjs.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wasi/api.h>
-#include <wasi/libc-environ.h>
-#include <wasi/libc.h>
 
 /* main.c */
-int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char **argv);
+int wasiverse_js_make(JSRuntime **rt_out, JSContext **ctx_out);
+void wasiverse_js_forget_host(void);
+int wasiverse_js_resume(JSRuntime *rt, JSContext *ctx, int fresh);
+void wasiverse_js_clear_unused_stack(void);
 int wasiverse_js_take_rejections(JSContext *ctx, int report);
 int32_t wasiverse_js_exit_code(JSContext *ctx);
 int wasiverse_js_emit_exit(JSContext *ctx, int status);
@@ -42,8 +44,6 @@ extern int wasiverse_js_exit_requested;
 extern __wasi_timestamp_t wasiverse_js_monotonic_offset;
 /* guests/common/start_dir.c */
 int wasiverse_start_dir_status(void);
-/* wasi-libc's working directory, whose meaning is that of its chdir.c and getcwd.c. */
-extern char *__wasilibc_cwd;
 /* The linker's call of every C constructor. */
 void __wasm_call_ctors(void);
 
@@ -53,13 +53,14 @@ static JSRuntime *rt;
 static JSContext *ctx;
 static int ctors_ran;   /* in memory, so a copy of it says the constructors ran */
 static int entered_dir; /* the working directory was entered in this instance */
-static int turned;      /* a turn has returned */
+static int fresh;       /* the runtime is made, and no turn has taken what is its call's own */
+static int turned;      /* a turn has returned, here or in the instance a snapshot was taken in */
 static int in_turn;
 static int shut;
 static int exit_status;  /* the status process.exit gave */
 static int quit_status;  /* the status the session quit with, for the 'exit' handlers */
 static int checkpointing; /* between checkpoint(1) and checkpoint(0), and in every copy */
-static int resuming;      /* a copy's first turn has yet to reset what the copy must not keep */
+static int resuming;      /* the first turn has yet to take what is its call's own */
 static __wasi_timestamp_t monotonic_floor;
 
 /* The entry the linker names for a reactor; this file defines it in place of wasi-libc's start
@@ -71,24 +72,6 @@ __attribute__((export_name("_initialize"))) void _initialize(void)
         return;
     ctors_ran = 1;
     __wasm_call_ctors();
-}
-
-/* The instance's arguments from WASI, kept for the life of the instance. */
-static char **wasi_argv(int *argc)
-{
-    __wasi_size_t n = 0, size = 0;
-    *argc = 0;
-    if (__wasi_args_sizes_get(&n, &size) != 0)
-        return NULL;
-    char **argv = (char **)calloc(n + 1, sizeof(char *));
-    char *buf = (char *)malloc(size ? size : 1);
-    if (argv == NULL || buf == NULL || __wasi_args_get((uint8_t **)argv, (uint8_t *)buf) != 0) {
-        free(argv);
-        free(buf);
-        return NULL;
-    }
-    *argc = (int)n;
-    return argv;
 }
 
 static JSValue js_session_exit(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -144,9 +127,7 @@ static int interrupt_after_exit(JSContext *c, void *opaque)
 
 static int start_runtime(void)
 {
-    int argc = 0;
-    char **argv = wasi_argv(&argc);
-    if (wasiverse_js_start(&rt, &ctx, argc, argv) != 0)
+    if (wasiverse_js_make(&rt, &ctx) != 0)
         return -1;
     JS_SetInterruptHandler(rt, interrupt_after_exit, NULL);
     JSValue global = JS_GetGlobalObject(ctx);
@@ -285,49 +266,46 @@ static int run_turn(const char *code, size_t len)
     return status & 0xff;
 }
 
-/* What an instance started from a snapshot must not keep from the instance the snapshot was
- * taken in, before its first turn reads anything: the clock lifted to the snapshot's last
- * reading, the preopened folders and the environment read from this instance, and the working
- * directory entered again. The program's own state, its arguments, random numbers, and clock
- * origin, is reset once the directory is entered (__wasiverse_resume). */
-static void resume_if_restored(void)
+/* The runtime made, unless the build made it. */
+static int make(void)
 {
-    if (!checkpointing)
+    if (rt != NULL)
+        return 0;
+    if (start_runtime() != 0)
+        return -1;
+    fresh = 1;
+    return 0;
+}
+
+/* The build calls this once and keeps the memory it leaves, as the program. */
+__attribute__((export_name("wizer.initialize"))) void wasiverse_js_prepare(void);
+__attribute__((export_name("wizer.initialize"))) void wasiverse_js_prepare(void)
+{
+    _initialize();
+    if (make() != 0)
+        abort();
+    fflush(stderr);
+    wasiverse_js_clear_unused_stack();
+}
+
+/* What an instance must not keep from the one its memory was made in, the build's or the one a
+ * snapshot was taken in, before its first turn reads anything: the clock lifted to the
+ * snapshot's last reading, the preopened folders and the environment read from this instance,
+ * and the working directory entered again. The program's own state, its arguments, random
+ * numbers, and clock origin, is set once the directory is entered (__wasiverse_resume). */
+static void begin_call(void)
+{
+    if (!fresh && !checkpointing)
         return;
+    fresh = 0;
     checkpointing = 0;
     __wasi_timestamp_t now = 0;
     if (__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, &now) != __WASI_ERRNO_SUCCESS)
         now = monotonic_floor;
     wasiverse_js_monotonic_offset = monotonic_floor > now ? monotonic_floor - now : 0;
-    __wasilibc_reset_preopens();
-    __wasilibc_deinitialize_environ();
-    __wasilibc_initialize_environ();
-    if (strcmp(__wasilibc_cwd, "/") != 0) {
-        char *root = strdup("/");
-        if (root != NULL) {
-            free(__wasilibc_cwd);
-            __wasilibc_cwd = root;
-        }
-    }
+    wasiverse_js_forget_host();
     entered_dir = 0;
     resuming = 1;
-}
-
-static int resume_program(void)
-{
-    int argc = 0;
-    char **argv = wasi_argv(&argc);
-    JSValue list = JS_NewArray(ctx);
-    for (int i = 0; i < argc; i++)
-        JS_SetPropertyUint32(ctx, list, (uint32_t)i, JS_NewString(ctx, argv[i] ? argv[i] : ""));
-    JSValue done = call_global("__wasiverse_resume", list);
-    JS_FreeValue(ctx, list);
-    if (JS_IsException(done)) {
-        wasiverse_js_print_exception(ctx);
-        return -1;
-    }
-    JS_FreeValue(ctx, done);
-    return 0;
 }
 
 __attribute__((export_name("turn"))) int32_t wasiverse_js_turn(int32_t ptr, int32_t len);
@@ -338,9 +316,13 @@ __attribute__((export_name("turn"))) int32_t wasiverse_js_turn(int32_t ptr, int3
         free(code);
         return -1;
     }
-    resume_if_restored();
     in_turn = 1;
     int status = 0;
+    if (make() != 0) {
+        status = QUIT + 1;
+        goto done;
+    }
+    begin_call();
     if (!entered_dir) {
         entered_dir = 1;
         if (wasiverse_start_dir_status() != 0) {
@@ -348,13 +330,9 @@ __attribute__((export_name("turn"))) int32_t wasiverse_js_turn(int32_t ptr, int3
             goto done;
         }
     }
-    if (rt == NULL && start_runtime() != 0) {
-        status = QUIT + 1;
-        goto done;
-    }
     if (resuming) {
         resuming = 0;
-        if (resume_program() != 0) {
+        if (wasiverse_js_resume(rt, ctx, !turned) != 0) {
             status = QUIT + 1;
             goto done;
         }
@@ -379,7 +357,7 @@ done:
 /* The session's end: the process's 'exit' handlers with the status the session quit with, or 0.
  * A session closed before any turn ends too: a snapshot's copy is resumed as its first turn would
  * resume it, its working directory entered, so the handlers its code registered run in this
- * session's own state. Returns 0, or 1 when a handler threw; 0 with no runtime yet, which has
+ * session's own state. Returns 0, or 1 when a handler threw; 0 with no turn yet, which has
  * nothing to end; -1 when no handler ran: during a turn, a second time, and when a copy's working
  * directory or resume failed. */
 __attribute__((export_name("shutdown"))) int32_t wasiverse_js_shutdown(void);
@@ -387,38 +365,25 @@ __attribute__((export_name("shutdown"))) int32_t wasiverse_js_shutdown(void)
 {
     if (in_turn || shut)
         return -1;
-    resume_if_restored();
     shut = 1;
+    if (!turned)
+        return 0;
+    begin_call();
     int rc = 0;
     if (resuming) {
         resuming = 0;
         entered_dir = 1;
-        if (wasiverse_start_dir_status() != 0 || resume_program() != 0) {
+        if (wasiverse_start_dir_status() != 0 || wasiverse_js_resume(rt, ctx, !turned) != 0) {
             fflush(stdout);
             fflush(stderr);
             return -1;
         }
     }
-    if (ctx != NULL) {
-        wasiverse_js_exit_requested = 0;
-        rc = wasiverse_js_emit_exit(ctx, quit_status);
-    }
+    wasiverse_js_exit_requested = 0;
+    rc = wasiverse_js_emit_exit(ctx, quit_status);
     fflush(stdout);
     fflush(stderr);
     return rc;
-}
-
-extern unsigned char __stack_low;
-
-/* Zero the stack below the current frame: dead bytes from earlier calls would otherwise land in
- * the snapshot. */
-__attribute__((noinline)) static void clear_unused_stack(void)
-{
-    volatile unsigned char here = 0;
-    unsigned char *low = &__stack_low;
-    unsigned char *top = (unsigned char *)&here - 256;
-    if (top > low)
-        memset(low, 0, (size_t)(top - low));
 }
 
 /* checkpoint(1) records the clock's reading as the floor a copy's clock starts from, zeroes the
@@ -431,7 +396,7 @@ __attribute__((export_name("checkpoint"))) int32_t wasiverse_js_checkpoint(int32
 __attribute__((export_name("checkpoint"))) int32_t wasiverse_js_checkpoint(int32_t enter)
 {
     if (enter == 1) {
-        if (!turned || in_turn || shut || checkpointing || resuming || rt == NULL)
+        if (!turned || in_turn || shut || checkpointing || resuming)
             return -1;
         if (JS_IsJobPending(rt) || global_count("__wasiverse_pending_timers") != 0)
             return -1;
@@ -440,7 +405,7 @@ __attribute__((export_name("checkpoint"))) int32_t wasiverse_js_checkpoint(int32
             return -1;
         monotonic_floor = now + wasiverse_js_monotonic_offset;
         checkpointing = 1;
-        clear_unused_stack();
+        wasiverse_js_clear_unused_stack();
         return 0;
     }
     if (enter == 0 && checkpointing) {

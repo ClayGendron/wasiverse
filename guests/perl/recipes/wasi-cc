@@ -33,7 +33,8 @@ hostdoor="$stubs/libwasi-perl-host-door.a"
 wraps=
 for s in Perl_pp_fork Perl_pp_wait Perl_pp_waitpid Perl_pp_alarm Perl_pp_pipe_op Perl_pp_getppid \
     Perl_do_exec3 Perl_do_aexec5 Perl_my_popen Perl_my_popen_list Perl_apply Perl_magic_setsig \
-    Perl_my_failure_exit Perl_my_unexec PerlIO_openn Perl_lex_start PerlIO_intmode2str; do
+    Perl_my_failure_exit Perl_my_unexec Perl_newXS_deffile PerlIO_openn Perl_lex_start \
+    PerlIO_intmode2str; do
     wraps="$wraps,--wrap=$s"
 done
 fdtable="$stubs/libwasi-perl-fd-table.a"
@@ -46,6 +47,8 @@ for s in fd_advise fd_allocate fd_close fd_datasync fd_fdstat_get fd_fdstat_set_
     wraps="$wraps,--wrap=__wasi_$s"
 done
 wraps="$wraps,--wrap=dup,--wrap=dup2,--wrap=dup3,--wrap=fcntl,--wrap=select,--wrap=open,--wrap=openat,--wrap=isatty"
+# folders.c, in the same archive: the working folder's plain name, and an empty name.
+wraps="$wraps,--wrap=chdir,--wrap=__wasilibc_find_relpath_alloc"
 if [ "$link" = yes ]; then
     if [ -f "$hostdoor" ]; then
         wraps="$wraps,--wrap=perl_parse"

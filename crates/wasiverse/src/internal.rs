@@ -25,6 +25,7 @@ pub use crate::store::{default_store, system_cache_folder};
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
+pub use wasiverse_core::platform::{read_file_bytes, read_file_text};
 pub use wasiverse_store::ArtifactStore;
 /// The longest part of a name, in bytes, that a program can open: a binding's memory source
 /// refuses a longer one when it is made.
@@ -47,6 +48,27 @@ pub fn leave_run(
     serve: impl FnMut(&str, crate::FsRequest) -> Result<crate::FsReply, crate::FsError>,
 ) {
     run.leave(serve);
+}
+
+/// Give up the event `run` waits on, for a binding whose caller left at a moment it did not
+/// choose, and that may not know what it held: an exception can take the place of the event a
+/// step gave. The binding steps the run to its end from there, and makes each close it is asked
+/// for. No other call is to be made.
+pub fn give_up(run: &mut crate::Run) {
+    run.give_up();
+}
+
+/// Step `run` as [`crate::Run::step`] does, for a binding that waits for the program's sleeps
+/// itself, so that a program that sleeps holds none of its threads. Each longer sleep is an
+/// [`crate::Event::Sleep`], answered with [`crate::Answer::Slept`] once its time has passed, or
+/// sooner when the run was stopped.
+pub fn step_handing_out_sleeps(run: &mut crate::Run) -> Result<crate::Next, Error> {
+    run.step_as(true)
+}
+
+/// As [`step_handing_out_sleeps`], for the turn `session` is in.
+pub fn step_turn_handing_out_sleeps(session: &crate::Session) -> Result<crate::Next, Error> {
+    session.step_as(true)
 }
 
 /// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
@@ -97,6 +119,8 @@ pub fn store_of(root: PathBuf, catalog: Catalog) -> ArtifactStore {
     ArtifactStore::new(root, catalog.into_manifest())
 }
 
+pub use crate::program::held_to;
+
 /// An engine error without the words its message puts first to name its kind, for a binding
 /// that names the kind with an error type of its own: the system's own message when the host's
 /// file system failed, and what was refused when a setting was. For every other kind it is the
@@ -140,6 +164,25 @@ impl EndWatch {
 /// mount is closed with no commit.
 pub fn leave(session: &crate::Session) {
     session.leave();
+}
+
+/// Close `session` as [`crate::Session::close`] does, and give what its shutdown did on the
+/// caller's mounts, for a binding that tells its caller of a mount that failed there. The record
+/// is empty when this call ran no shutdown. Work under way on another thread is waited for no
+/// longer than `longest`. The session may not have ended after that, and it ends as that work
+/// is done.
+pub fn close(session: &crate::Session, longest: std::time::Duration) -> crate::FileRecord {
+    session.close_recorded(longest)
+}
+
+/// What a binding unwinds with out of a mount's call when its own caller left in it.
+pub use crate::lower::CallerLeft;
+
+/// Do `work` once the process's timer has ended `session`, at its idle time or its lifetime, for
+/// a binding that holds bytes of its own for the program's open files. It is done on the timer's
+/// thread, so it must be short. An end by a call does not do it.
+pub fn at_timed_end(session: &crate::Session, work: impl FnOnce() + Send + 'static) {
+    session.shared_machine().at_timed_end(work);
 }
 
 /// The handle that waits for `session`'s end.

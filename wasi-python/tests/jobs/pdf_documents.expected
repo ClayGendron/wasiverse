@@ -1,4 +1,4 @@
-versions fpdf2=2.9.0 pypdf=6.21.4 pillow=13.0.0 fonttools=4.67.0
+versions fpdf2=2.9.0 pypdf=7.4.2 pillow=13.0.0 fonttools=4.67.0
 letter uncompressed bytes 4261 d86be9f849690702
 letter pages 1
 letter page 1 'helvetica regular: Grüße, café, ½ £\nhelvetica B: Grüße, café, ½ £\nhelvetica I: Grüße, café, ½ £\nhelvetica BI: Grüße, café, ½ £\ntimes regular: Grüße, café, ½ £\ntimes B: Grüße, café, ½ £\ntimes I: Grüße, café, ½ £\ntimes BI: Grüße, café, ½ £\ncourier regular: Grüße, café, ½ £\ncourier B: Grüße, café, ½ £\ncourier I: Grüße, café, ½ £\ncourier BI: Grüße, café, ½ £\nA paragraph that wraps over several lines. A paragraph that wraps over several lines. A paragraph that wraps\nover several lines. A paragraph that wraps over several lines. A paragraph that wraps over several lines. A\nparagraph that wraps over several lines. \nRead more at example.org'

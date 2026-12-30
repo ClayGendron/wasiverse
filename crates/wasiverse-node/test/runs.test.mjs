@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { Worker } from "node:worker_threads";
 
 import apiDefault, {
   Wasiverse, Session, Snapshot, Completed, Display, MemorySource, Mount, Tool, ToolError, ToolDenied,
@@ -13,7 +14,7 @@ import apiDefault, {
 import {
   __dirname, DTS_PATH, CJS_PATH, TEST_CATALOG, tmpWasmDir, loadWasm, freshFront, refusingChanges,
   testCase, INDEX_URL, runChild, missing, emptyFolder, awaited, keepingProvider, frames, answers,
-  toolSet, catalogEntry, catalogStore, sessionStore, storeFront, throwsWith, main,
+  toolSet, catalogEntry, catalogStore, sessionStore, storeFront, sessionPrograms, throwsWith, main,
 } from "./helpers.mjs";
 
 testCase("cjs_esm_and_dts_export_parity", async () => {
@@ -142,6 +143,141 @@ testCase("a_short_run_beside_spinning_ones_starts_while_a_worker_is_free", async
   }
 });
 
+// The most programs that hold a thread at once: one for each processor, from 2 to 16, and as many
+// again for programs that run for long.
+const PLACES = Math.min(16, Math.max(2, os.availableParallelism()));
+
+// Runs that spin take every place, and leave them once they have run for long, so a short run
+// started after them ends while each still spins.
+testCase("a_short_run_ends_beside_long_ones_that_hold_every_place", async () => {
+  const wv = freshFront();
+  const [spin, empty] = [loadWasm("spin_infinite"), loadWasm("exit_code")];
+  await wv.runWasmAsync(empty, ["prog"]);
+  const ac = new AbortController();
+  let ended = 0;
+  const spinning = Array.from({ length: PLACES }, () =>
+    wv.runWasmAsync(spin, ["prog"], { timeoutMs: 20000, signal: ac.signal }).finally(() => { ended += 1; }));
+  await new Promise((r) => setTimeout(r, 200));
+  const quick = await wv.runWasmAsync(empty, ["prog"]);
+  const stillSpun = PLACES - ended;
+  ac.abort();
+  const stopped = (await Promise.all(spinning)).map((r) => r.stopped);
+  assert.deepEqual([quick.exitCode, stillSpun], [42, PLACES]);
+  assert.deepEqual(stopped, Array(PLACES).fill("cancelled"));
+});
+
+// A signal reaches a call that no thread has started yet, a run's or a turn's: it ends cancelled
+// while the programs that hold every thread still spin.
+testCase("a_signal_ends_a_call_that_waits_to_start", async () => {
+  const { dir, wv } = sessionPrograms({ duo: "session_duo" });
+  const session = wv.openSession("duo");
+  try {
+    const [spin, empty] = [loadWasm("spin_infinite"), loadWasm("exit_code")];
+    await wv.runWasmAsync(empty, ["prog"]);
+    const all = new AbortController();
+    let ended = 0;
+    const spinning = Array.from({ length: 2 * PLACES }, () =>
+      wv.runWasmAsync(spin, ["prog"], { timeoutMs: 20000, signal: all.signal }).finally(() => { ended += 1; }));
+    await new Promise((r) => setTimeout(r, 500));
+    const waits = [
+      wv.runWasmAsync(empty, ["prog"], { signal: AbortSignal.timeout(50) }),
+      session.runAsync("n", { signal: AbortSignal.timeout(50) }),
+    ];
+    const answers = (await Promise.all(waits)).map((r) => [r.stopped, r.stdout.length]);
+    const stillSpun = 2 * PLACES - ended;
+    all.abort();
+    await Promise.all(spinning);
+    assert.deepEqual(answers, [["cancelled", 0], ["cancelled", 0]]);
+    assert.equal(stillSpun, 2 * PLACES);
+  } finally {
+    session.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Start as many runs that spin as may start at once, and wait until they hold every thread that
+// starts calls. `still` says how many spin still, and `end` stops them.
+async function everyThreadHeld(wv) {
+  const all = new AbortController();
+  const count = 2 * PLACES;
+  let ended = 0;
+  const spinning = Array.from({ length: count }, () =>
+    wv.runWasmAsync(loadWasm("spin_infinite"), ["prog"], { timeoutMs: 30000, signal: all.signal })
+      .finally(() => { ended += 1; }));
+  await new Promise((r) => setTimeout(r, 500));
+  return { count, still: () => count - ended, end: () => { all.abort(); return Promise.all(spinning); } };
+}
+
+// A program that began and then slept goes on when it wakes, whatever holds the threads that
+// start calls: it stops at its own time limit, and at its signal.
+testCase("a_program_that_wakes_goes_on_beside_any_number_of_long_ones", async () => {
+  const wv = freshFront();
+  const sleeper = loadWasm("sleep_10s");
+  const stop = new AbortController();
+  const asleep = [
+    wv.runWasmAsync(sleeper, ["s"], { timeoutMs: 1500 }),
+    wv.runWasmAsync(sleeper, ["s"], { signal: stop.signal }),
+  ];
+  await new Promise((r) => setTimeout(r, 200));
+  const held = await everyThreadHeld(wv);
+  setTimeout(() => stop.abort(), 1500);
+  const stopped = (await Promise.all(asleep)).map((done) => done.stopped);
+  const still = held.still();
+  await held.end();
+  assert.deepEqual([stopped, still], [["timeout", "cancelled"], held.count]);
+});
+
+// The end of a worker thread waits for its own calls to stop, and not for those of other threads.
+testCase("a_worker_thread_ends_beside_long_runs_of_another", async () => {
+  const wv = freshFront();
+  const held = await everyThreadHeld(wv);
+  const worker = new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    import(workerData.index).then(({ runWasmAsync }) => {
+      runWasmAsync(Buffer.from(workerData.wasm), ["prog"]);
+      parentPort.postMessage("it waits");
+    });`, { eval: true, workerData: { index: JSON.parse(INDEX_URL), wasm: loadWasm("exit_code") } });
+  await new Promise((resolve, reject) => { worker.once("message", resolve); worker.once("error", reject); });
+  const started = performance.now();
+  await worker.terminate();
+  const took = performance.now() - started;
+  const still = held.still();
+  await held.end();
+  assert.equal(still, held.count);
+  assert.ok(took < 2500, `the end took ${took} ms`);
+});
+
+// A turn that waits for a thread has not begun, so its time limit does not run yet.
+testCase("a_turns_time_limit_does_not_count_its_wait", async () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const session = wv.openSession("toy");
+  try {
+    const held = await everyThreadHeld(wv);
+    const turn = session.runAsync("n", { timeoutMs: 1000 });
+    await new Promise((r) => setTimeout(r, 1500));
+    await held.end();
+    assert.equal((await turn).stopped, null);
+    assert.equal(session.endedReason, null);
+  } finally {
+    session.close();
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
+// Nothing stops a compile once it starts, so none starts for a call that was cancelled before.
+testCase("a_call_cancelled_before_it_starts_compiles_nothing", async () => {
+  const wv = freshFront();
+  // A section of its own makes the file one that no other test compiled.
+  const mark = crypto.randomBytes(16);
+  const wasm = Buffer.concat([loadWasm("exit_code"), Buffer.from([0, 18, 1, 0x6d]), mark]);
+  const before = stats().compiled;
+  const done = await wv.runWasmAsync(wasm, ["prog"], { signal: AbortSignal.abort() });
+  assert.deepEqual([done.stopped, done.exitCode, stats().compiled - before], ["cancelled", null, 0]);
+  assert.equal((await wv.runWasmAsync(wasm, ["prog"])).exitCode, 42);
+  assert.equal(stats().compiled - before, 1);
+});
+
 testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
   const fuelWasmPath = path.join(tmpWasmDir, "fuel_loop.wasm");
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-child-"));
@@ -200,7 +336,7 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
   refused(
     loopsAndLocals(0, 12501),
     {},
-    "over maxWasmFunctionCost (1000), mostly from 22250 branches that follow one another"
+    "over maxWasmFunctionCost (1000), mostly from 20617 branches that follow one another"
   );
   assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
   const small = loopsAndLocals(10, 1000);
@@ -575,6 +711,16 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   assert.equal(stuckRes.exitCode, null);
   assert.equal(stuckRes.stopped, "cancelled");
 
+  // Nor past the time limit, where the program is told nothing: told there is no host, this one
+  // would write and exit 0 in the time that is left.
+  for (let i = 0; i < 20; i++) {
+    const late = await runWasmAsync(doorWasm, ["door"], {
+      timeoutMs: 60,
+      onHostCall: async () => new Promise(() => {}),
+    });
+    assert.deepEqual([late.exitCode, late.stopped, late.stdout.toString()], [null, "timeout", ""]);
+  }
+
   // 64-bit BigInt maxFuel above u32::MAX must work without truncation or error.
   const fuelWasm = loadWasm("fuel_loop");
   const bigFuelRes = runWasm(fuelWasm, ["fuel"], { maxFuel: 10_000_000_000_000n });
@@ -778,6 +924,68 @@ testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async 
   assert.equal(after.stdout.readUInt32LE(0), 19900);
 });
 
+// A worker that ends waits five seconds for what it has under way, and a compile can take longer.
+// The answer then comes with no JavaScript left to give it to, and the process lives.
+testCase("a_step_that_outlasts_its_worker_by_far_never_aborts_the_process", () => {
+  if (process.versions.bun) return;
+  const native = createRequire(import.meta.url)("../wasiverse.node");
+  if (typeof native.plantWait !== "function") {
+    assert.notEqual(process.env.WASIVERSE_REQUIRE_PLANTED_PANIC, "1", "the addon has no plantWait");
+    return;
+  }
+  const script = `
+    import { createRequire } from "node:module";
+    import { Worker } from "node:worker_threads";
+    const require = createRequire(${JSON.stringify(CJS_PATH)});
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const { runWasmAsync } = require(${JSON.stringify(CJS_PATH)});
+    // The pool of workers belongs to the process, and this run keeps it.
+    await runWasmAsync(wasm, ["0"]);
+    const worker = new Worker(
+      \`const [cjs, wasm] = require("node:worker_threads").workerData;
+      const { runWasmAsync } = require(cjs);
+      require("node:module").createRequire(cjs)("./wasiverse.node").plantWait("step", 6500);
+      runWasmAsync(wasm, ["0"]);
+      setTimeout(() => process.exit(5), 100);\`,
+      { eval: true, execArgv: [], workerData: [${JSON.stringify(CJS_PATH)}, wasm] }
+    );
+    const code = await new Promise((resolve) => worker.once("exit", resolve));
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const after = await runWasmAsync(wasm, ["0"]);
+    console.log(JSON.stringify([code, after.exitCode]));
+  `;
+  assert.deepEqual(runChild(script, 60_000), [5, 42]);
+});
+
+// A worker may end by its own `process.exit` just as its run is answered. The answer is then given
+// to an environment that is closing, and the process lives.
+testCase("a_worker_that_exits_as_its_run_is_answered_never_aborts_the_process", () => {
+  if (process.versions.bun) return;
+  const script = `
+    import { createRequire } from "node:module";
+    import { Worker } from "node:worker_threads";
+    const require = createRequire(${JSON.stringify(CJS_PATH)});
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const { runWasmAsync } = require(${JSON.stringify(CJS_PATH)});
+    await runWasmAsync(wasm, ["0"]);
+    const codes = new Set();
+    const one = async (after) => {
+      const worker = new Worker(
+        \`const [cjs, wasm, after] = require("node:worker_threads").workerData;
+        const { runWasmAsync } = require(cjs);
+        (async () => { for (;;) await Promise.all([1, 2, 3].map(() => runWasmAsync(wasm, ["0"]))); })();
+        setTimeout(() => process.exit(5), after);\`,
+        { eval: true, execArgv: [], workerData: [${JSON.stringify(CJS_PATH)}, wasm, after] }
+      );
+      codes.add(await new Promise((resolve) => worker.once("exit", resolve)));
+    };
+    for (let i = 0; i < 40; i += 1) await Promise.all([one(5 + i), one(20 + i), one(35 + i)]);
+    const last = await runWasmAsync(wasm, ["0"]);
+    console.log(JSON.stringify([[...codes], last.exitCode]));
+  `;
+  assert.deepEqual(runChild(script, 120_000), [[5], 42]);
+});
+
 // A module's path that cannot be read is refused with the library's code, as a catalog file that
 // cannot be read is, and the system's error is kept as its cause.
 testCase("a_module_path_that_cannot_be_read_is_refused_with_a_code", async () => {
@@ -921,6 +1129,67 @@ testCase("a_module_of_the_callers_own_starts_at_the_entry_point_it_names", () =>
   const exitCode = loadWasm("exit_code");
   assert.equal(runWasm(exitCode, ["x"], { entrypoint: "command" }).exitCode, 42);
   assert.equal(runWasm(exitCode, ["x"], { entrypoint: "_start" }).exitCode, 42);
+});
+
+// A program that sleeps holds no worker, so more sleepers than the pool has workers leave room for
+// a run that has work to do. They stop where they are told to while they sleep.
+testCase("a_run_goes_ahead_while_more_programs_sleep_than_there_are_workers", async () => {
+  const sleeper = loadWasm("sleep_10s");
+  const started = performance.now();
+  const stop = new AbortController();
+  const asleep = Array.from({ length: 20 }, () => runWasmAsync(sleeper, ["s"], { signal: stop.signal }));
+  const timed = runWasmAsync(sleeper, ["s"], { timeoutMs: 500 });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await runWasmAsync(loadWasm("exit_code"), ["x"])).exitCode, 42);
+  assert.equal((await timed).stopped, "timeout");
+  stop.abort();
+  const stopped = (await Promise.all(asleep)).map((done) => done.stopped);
+  assert.deepEqual(stopped, Array(20).fill("cancelled"));
+  const ms = performance.now() - started;
+  assert.ok(ms >= 500 && ms < 8000, `it took ${ms} ms`);
+});
+
+// The package's JavaScript and its addon are made for each other, so an addon of another version
+// is refused by name before anything of it is called, whether or not it says which it is.
+testCase("an_addon_of_another_version_is_refused_by_name", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-version-"));
+  const pkg = path.resolve(__dirname, "..");
+  const { version } = JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8"));
+  try {
+    for (const file of ["index.cjs", "lib"]) fs.cpSync(path.join(pkg, file), path.join(dir, file), { recursive: true });
+    fs.symlinkSync(path.join(pkg, "wasiverse.node"), path.join(dir, "wasiverse.node"));
+    const load = (named, setup = "") => {
+      fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "wasiverse", version: named }));
+      return runChild(
+        `
+        import { createRequire } from "node:module";
+        const require = createRequire(${JSON.stringify(path.join(dir, "index.cjs"))});
+        ${setup}
+        let seen;
+        try {
+          seen = [typeof require("./index.cjs").PROTOCOL_VERSION, new (require("./index.cjs").Wasiverse)({ disableCache: true }) !== null];
+        } catch (err) {
+          seen = [err.code, err.message];
+        }
+        console.log(JSON.stringify(seen));
+        `,
+        60_000
+      );
+    };
+    assert.deepEqual(load(version), ["number", true]);
+    const refused = (which) => [
+      ERROR_CODES.RUNTIME,
+      "the native wasiverse addon in " + dir + " is " + which + ", and this package is version 0.0.9: install both at one version",
+    ];
+    assert.deepEqual(load("0.0.9"), refused("version " + version));
+    const addon = JSON.stringify(path.join(dir, "wasiverse.node"));
+    const real = JSON.stringify(path.join(pkg, "wasiverse.node"));
+    // An addon made before it said its version.
+    const silent = `for (const id of [${addon}, ${real}]) require.cache[id] = { id, filename: id, loaded: true, exports: {} };`;
+    assert.deepEqual(load("0.0.9", silent), refused("another version, which it does not name"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 await main();

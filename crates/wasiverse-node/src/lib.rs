@@ -8,18 +8,22 @@
 mod convert;
 mod events;
 mod options;
+mod panics;
+mod places;
 mod planted;
 mod process;
 mod snapshots;
 mod worker;
 
 use crate::convert::{MAX_JS_SAFE_INTEGER, coded_error, invalid, lib_err, options_of, text};
-use crate::events::{answer_of, file_event_json, next_json};
+use crate::events::{Message, answer_of, file_event, message_of};
+use crate::options::SentBytes;
+use crate::panics::{barrier, panic_text};
 use crate::planted::planted;
-use crate::process::{acquire_worker_pool, begin_env_task};
+use crate::process::{acquire_worker_pool, begin_env_task, calls_were_stopped};
 use crate::snapshots::NativeSnapshot;
-use crate::worker::WorkerPool;
-use napi::bindgen_prelude::{AsyncTask, Buffer};
+use crate::worker::{Stage, WorkerPool};
+use napi::bindgen_prelude::{AsyncTask, BufferSlice, Either};
 use napi::{Env, JsFunction, JsObject, Result, Task};
 use napi_derive::napi;
 use serde_json::{Value, json};
@@ -30,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use wasiverse::tools::RunningCalls;
 use wasiverse::{
     Answer, Cache, CancelHandle, Catalog, Errno, FsError, FsReply, FsRequest, Next, Run, Session,
-    SnapshotFrom, Wasiverse, WasiverseOptions,
+    Snapshot, SnapshotFrom, Wasiverse, WasiverseOptions,
 };
 
 /// The bytes the writable mounts of a run or a session with these options may hold together;
@@ -56,6 +60,10 @@ pub fn deterministic(seed_hex: String) -> Result<Value> {
 /// The tool protocol's version, as the program sees it.
 #[napi]
 pub const PROTOCOL_VERSION: u32 = wasiverse::tools::PROTOCOL_VERSION;
+
+/// The version this addon was built at, which the package that loads it holds to its own.
+#[napi]
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The first warning about the compiled-module cache that JavaScript has not yet taken.
 #[napi(catch_unwind)]
@@ -122,31 +130,46 @@ fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
     Ok(options)
 }
 
-/// What a panic said, from its payload.
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    match (
-        payload.downcast_ref::<String>(),
-        payload.downcast_ref::<&str>(),
-    ) {
-        (Some(text), _) => text.clone(),
-        (_, Some(text)) => (*text).to_string(),
-        _ => "a panic".to_string(),
-    }
-}
-
-/// Run `f`, a panic in it an error with the library's code for any other failure. A task off
-/// JavaScript's thread has no barrier of Node-API's own, and a panic there would end the process.
-fn barrier<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
-        Err(coded_error(
-            "ERR_WASIVERSE_RUNTIME",
-            format!("an internal error: {}", panic_text(&*payload)),
-        ))
-    })
-}
-
 fn arg_refs(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
+}
+
+/// Start a run of a catalog program, which `cancel` stops.
+fn start_program(
+    door: &Wasiverse,
+    program: &str,
+    args: &[String],
+    (options, mut sent): (&str, SentBytes),
+    snapshot: Option<Snapshot>,
+    cancel: &CancelHandle,
+) -> Result<Run> {
+    let mut opts = options::run_options(&options_of(options)?, &mut sent)?;
+    opts.snapshot = snapshot;
+    opts.cancel = Some(cancel.clone());
+    door.start(program, &arg_refs(args), opts).map_err(lib_err)
+}
+
+/// Start a run of the module `wasm` gives, which `cancel` stops. The options are read before the
+/// module is.
+fn start_module<'w>(
+    door: &Wasiverse,
+    wasm: impl FnOnce() -> Result<std::borrow::Cow<'w, [u8]>>,
+    args: &[String],
+    (options, mut sent): (&str, SentBytes),
+    cancel: &CancelHandle,
+) -> Result<Run> {
+    planted("start");
+    let mut opts = options::run_options(&options_of(options)?, &mut sent)?;
+    opts.cancel = Some(cancel.clone());
+    door.start_wasm(&wasm()?, &arg_refs(args), opts)
+        .map_err(lib_err)
+}
+
+/// The module in the file at `path`. A file that cannot be read has a code the JavaScript layer
+/// makes a refusal of, with Node's own error as its cause.
+fn read_module(path: &str) -> Result<Vec<u8>> {
+    wasiverse::internal::read_file_bytes(path.as_ref())
+        .map_err(|e| coded_error("ERR_WASIVERSE_WASM_FILE", e))
 }
 
 #[napi]
@@ -158,6 +181,7 @@ impl NativeWasiverse {
             None => Value::Null,
         };
         crate::process::listen_for_cache_warnings();
+        crate::panics::keep_for_errors();
         let door = Wasiverse::with_options(front_door_options(&o)?).map_err(lib_err)?;
         Ok(Self {
             inner: Arc::new(door),
@@ -177,37 +201,82 @@ impl NativeWasiverse {
         })
     }
 
+    /// Start a run of a catalog program. `bytes` are the stdin and the memory files the options
+    /// name by their place in it, here and in every call that takes options.
     #[napi(catch_unwind)]
     pub fn start(
         &self,
         program: String,
         args: Vec<String>,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeRun> {
-        let mut opts = options::run_options(&options_of(&options)?)?;
-        opts.snapshot = snapshot.map(|s| (*s.inner).clone());
-        let run = self
-            .inner
-            .start(&program, &arg_refs(&args), opts)
-            .map_err(lib_err)?;
-        Ok(NativeRun::new(run))
+        let snapshot = snapshot.map(|s| (*s.inner).clone());
+        let cancel = CancelHandle::new();
+        let given = (options.as_str(), SentBytes::copied(&bytes));
+        let run = start_program(&self.inner, &program, &args, given, snapshot, &cancel)?;
+        Ok(NativeRun::new(Begun::Started(Box::new(run)), cancel))
+    }
+
+    /// As `start`, with the start made by the run's first step, off JavaScript's thread. What it
+    /// refuses is that step's error.
+    #[napi(catch_unwind)]
+    pub fn start_later(
+        &self,
+        program: String,
+        args: Vec<String>,
+        options: String,
+        bytes: Vec<BufferSlice<'_>>,
+        snapshot: Option<&NativeSnapshot>,
+    ) -> NativeRun {
+        let snapshot = snapshot.map(|s| (*s.inner).clone());
+        let sent = SentBytes::copied(&bytes);
+        let door = Arc::clone(&self.inner);
+        NativeRun::later(move |cancel| {
+            start_program(&door, &program, &args, (&options, sent), snapshot, cancel)
+        })
     }
 
     #[napi(catch_unwind)]
     pub fn start_wasm(
         &self,
-        wasm: Buffer,
+        wasm: BufferSlice<'_>,
         args: Vec<String>,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
     ) -> Result<NativeRun> {
-        planted("start");
-        let opts = options::run_options(&options_of(&options)?)?;
-        let run = self
-            .inner
-            .start_wasm(&wasm, &arg_refs(&args), opts)
-            .map_err(lib_err)?;
-        Ok(NativeRun::new(run))
+        let cancel = CancelHandle::new();
+        let wasm = || Ok((&*wasm).into());
+        let given = (options.as_str(), SentBytes::copied(&bytes));
+        let run = start_module(&self.inner, wasm, &args, given, &cancel)?;
+        Ok(NativeRun::new(Begun::Started(Box::new(run)), cancel))
+    }
+
+    /// As `start_wasm`, of a module's bytes or of the file that holds them, with the file read
+    /// and the module compiled by the run's first step, off JavaScript's thread. The bytes are
+    /// copied, since the caller may change them once this returns.
+    #[napi(catch_unwind)]
+    pub fn start_wasm_later(
+        &self,
+        wasm: Either<String, BufferSlice<'_>>,
+        args: Vec<String>,
+        options: String,
+        bytes: Vec<BufferSlice<'_>>,
+    ) -> NativeRun {
+        let sent = SentBytes::copied(&bytes);
+        let wasm = match wasm {
+            Either::A(path) => Either::A(path),
+            Either::B(bytes) => Either::B(bytes.to_vec()),
+        };
+        let door = Arc::clone(&self.inner);
+        NativeRun::later(move |cancel| {
+            let module = || match wasm {
+                Either::A(path) => read_module(&path).map(Into::into),
+                Either::B(bytes) => Ok(bytes.into()),
+            };
+            start_module(&door, module, &args, (&options, sent), cancel)
+        })
     }
 
     #[napi(catch_unwind)]
@@ -215,13 +284,16 @@ impl NativeWasiverse {
         &self,
         program: String,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSession> {
         let owner = options::new_owner();
-        let mut opts = options::session_options(&options_of(&options)?, owner)?;
+        let mut sent = SentBytes::copied(&bytes);
+        let mut opts = options::session_options(&options_of(&options)?, &mut sent, owner)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
+        let bounds = [opts.idle_timeout, opts.lifetime];
         let session = self.inner.open_session(&program, opts).map_err(lib_err)?;
-        Ok(NativeSession::new(session, owner))
+        Ok(NativeSession::new(session, owner, bounds))
     }
 
     /// A snapshot of `program` made from `{code}`, `{packages}`, or `{packages: null}` for every
@@ -232,6 +304,7 @@ impl NativeWasiverse {
         program: String,
         from: String,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSnapshot> {
         let from = options_of(&from)?;
@@ -248,7 +321,8 @@ impl NativeWasiverse {
                 ));
             }
         };
-        let mut opts = options::session_options(&options_of(&options)?, 0)?;
+        let mut sent = SentBytes::copied(&bytes);
+        let mut opts = options::session_options(&options_of(&options)?, &mut sent, 0)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         self.inner
             .make_snapshot(&program, from, opts)
@@ -367,21 +441,57 @@ impl Task for DownloadTask {
 
 /// Something that steps: a run.
 trait Stepper: Send + 'static {
-    fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error>;
+    /// Take the next step. With `sleeps`, a sleep of the program's is handed out as an event.
+    fn step_once(&mut self, sleeps: bool) -> Result<Next>;
     fn wait_limit(&self) -> Option<std::time::Duration>;
     /// End it, as a close asked for during a step does once the step returns. `true` when the
     /// value is spent and is dropped.
     fn close_now(&mut self) -> bool;
 }
 
-impl Stepper for Run {
-    fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
+/// What starts a run, given the handle that stops it.
+type Start = Box<dyn FnOnce(&CancelHandle) -> Result<Run> + Send>;
+
+/// A run, or what starts it. A run of an async call starts in its first step, so its options are
+/// read and its module compiled on the worker that steps it.
+enum Begun {
+    NotYet(Start, CancelHandle),
+    Started(Box<Run>),
+    /// The start failed, or is under way.
+    Spent,
+}
+
+impl Begun {
+    /// The run, once it has started.
+    fn started(&mut self) -> Result<&mut Run> {
+        match self {
+            Self::Started(run) => Ok(run),
+            _ => Err(ran_out()),
+        }
+    }
+}
+
+impl Stepper for Begun {
+    fn step_once(&mut self, sleeps: bool) -> Result<Next> {
+        if let Self::NotYet(..) = self
+            && let Self::NotYet(start, cancel) = std::mem::replace(self, Self::Spent)
+        {
+            *self = Self::Started(Box::new(start(&cancel)?));
+        }
+        let run = self.started()?;
         planted("step");
-        self.step()
+        match sleeps {
+            true => wasiverse::internal::step_handing_out_sleeps(run),
+            false => run.step(),
+        }
+        .map_err(lib_err)
     }
 
     fn wait_limit(&self) -> Option<std::time::Duration> {
-        Run::wait_limit(self)
+        match self {
+            Self::Started(run) => run.wait_limit(),
+            _ => None,
+        }
     }
 
     fn close_now(&mut self) -> bool {
@@ -407,6 +517,36 @@ struct Stepped<T> {
     in_flight: Arc<AtomicBool>,
     /// A close asked for while a step was in flight, done when the step returns.
     close_requested: Arc<AtomicBool>,
+    steps: Steps,
+}
+
+/// The steps a run or a turn takes on the workers.
+#[derive(Default)]
+struct Steps {
+    /// Whether it has taken one yet.
+    taken: AtomicBool,
+}
+
+impl Steps {
+    /// The stage of the step to be taken now.
+    fn next(&self) -> Stage {
+        match self.taken.swap(true, Ordering::AcqRel) {
+            true => Stage::GoesOn,
+            false => Stage::Starts,
+        }
+    }
+
+    /// The next step is a new turn's first.
+    fn begin_again(&self) {
+        self.taken.store(false, Ordering::Release);
+    }
+}
+
+/// Stop the call that `cancel` is for. A step of it that waits for a worker is taken now, and one
+/// submitted later waits for no place.
+fn stop(cancel: &CancelHandle) {
+    cancel.cancel();
+    calls_were_stopped();
 }
 
 impl<T: Stepper> Stepped<T> {
@@ -415,6 +555,7 @@ impl<T: Stepper> Stepped<T> {
             inner: Arc::new(Mutex::new(Some(value))),
             in_flight: Arc::new(AtomicBool::new(false)),
             close_requested: Arc::new(AtomicBool::new(false)),
+            steps: Steps::default(),
         }
     }
 
@@ -458,10 +599,10 @@ impl<T: Stepper> Stepped<T> {
         }
     }
 
-    fn step_sync(&self, done_ends: bool) -> Result<Value> {
+    fn step_sync(&self, done_ends: bool) -> Result<Message> {
         self.claim()?;
         let out = run_or_end(&self.inner, || {
-            step_locked(&self.inner, done_ends, &self.close_requested)
+            step_locked(&self.inner, false, done_ends, &self.close_requested)
         });
         step_ended(&self.inner, &self.in_flight, &self.close_requested);
         out
@@ -483,11 +624,11 @@ impl<T: Stepper> Stepped<T> {
         let in_flight = Arc::clone(&self.in_flight);
         let close = Arc::clone(&self.close_requested);
         let step = move || {
-            let outcome = run_or_end(&inner, || step_locked(&inner, done_ends, &close));
+            let outcome = run_or_end(&inner, || step_locked(&inner, true, done_ends, &close));
             step_ended(&inner, &in_flight, &close);
             Ok(outcome)
         };
-        step_on_worker(env, pool, cancel, step).map_err(release)
+        step_on_worker(env, pool, &self.steps, cancel, step).map_err(release)
     }
 }
 
@@ -534,29 +675,36 @@ fn session_or_end<R>(session: &Session, f: impl FnOnce() -> Result<R>) -> Result
 fn step_on_worker(
     env: &mut Env,
     pool: &WorkerPool,
+    steps: &Steps,
     cancel: CancelHandle,
-    step: impl FnOnce() -> std::thread::Result<Result<Value>> + Send + 'static,
+    step: impl FnOnce() -> std::thread::Result<Result<Message>> + Send + 'static,
 ) -> Result<JsObject> {
-    let guard = begin_env_task(env, cancel)?;
+    let guard = begin_env_task(env, cancel.clone())?;
     let ticket = pool
-        .reserve()
+        .reserve(steps.next())
         .map_err(|r| coded_error("ERR_WASIVERSE_RUNTIME", r))?;
-    let (deferred, promise) = env.create_deferred::<Value, _>()?;
-    ticket.submit(move || {
+    let (deferred, promise) = env.create_deferred::<JsObject, _>()?;
+    ticket.submit(cancel, move || {
         let outcome = step().unwrap_or_else(|_| {
             Err(coded_error(
                 "ERR_WASIVERSE_RUNTIME",
                 "a worker panicked during a run or turn",
             ))
         });
-        if !guard.is_env_alive() {
-            deferred.reject(coded_error(
-                "ERR_WASIVERSE_RUNTIME",
-                "the Node environment closed during a run or turn",
-            ));
-        } else {
+        // An environment that has ended, or that ends as it waits for this step, has let go of
+        // the promise already, and touching it would end the process.
+        if guard.is_env_alive() {
             match outcome {
-                Ok(v) => deferred.resolve(move |_env| Ok(v)),
+                Ok(message) => deferred.resolve(move |env| {
+                    // An environment that ended after the look above gives none here.
+                    if env.raw().is_null() {
+                        return Err(coded_error(
+                            "ERR_WASIVERSE_RUNTIME",
+                            "Node environment is shutting down",
+                        ));
+                    }
+                    message.into_object(&env)
+                }),
                 Err(e) => deferred.reject(e),
             }
         }
@@ -567,20 +715,21 @@ fn step_on_worker(
 
 fn step_locked<T: Stepper>(
     inner: &Mutex<Option<T>>,
+    sleeps: bool,
     done_ends: bool,
     close: &AtomicBool,
-) -> Result<Value> {
+) -> Result<Message> {
     let mut guard = inner.lock().map_err(|_| poisoned())?;
     close_if_asked(&mut guard, close);
     let Some(value) = guard.as_mut() else {
         return Err(ran_out());
     };
-    let next = value.step_once();
+    let next = value.step_once(sleeps);
     if done_ends && matches!(&next, Ok(Next::Done(_)) | Err(_)) {
         *guard = None;
     }
     close_if_asked(&mut guard, close);
-    next.map(next_json).map_err(lib_err)
+    next.map(message_of)
 }
 
 /// Mark the step over, then do a close asked for after the step looked for one and before it was
@@ -607,20 +756,22 @@ fn close_if_asked<T: Stepper>(slot: &mut Option<T>, close: &AtomicBool) {
 /// A run started by name or from a module, stepped from JavaScript.
 #[napi]
 pub struct NativeRun {
-    stepped: Stepped<Run>,
+    stepped: Stepped<Begun>,
     cancel: CancelHandle,
-    running: RunningCalls,
 }
 
 impl NativeRun {
-    fn new(run: Run) -> Self {
-        let cancel = run.cancel_handle();
-        let running = run.running_calls();
+    fn new(run: Begun, cancel: CancelHandle) -> Self {
         Self {
             stepped: Stepped::new(run),
             cancel,
-            running,
         }
+    }
+
+    /// A run that `start` starts in its first step.
+    fn later(start: impl FnOnce(&CancelHandle) -> Result<Run> + Send + 'static) -> Self {
+        let cancel = CancelHandle::new();
+        Self::new(Begun::NotYet(Box::new(start), cancel.clone()), cancel)
     }
 }
 
@@ -646,8 +797,8 @@ impl NativeRunningCalls {
 #[napi]
 impl NativeRun {
     #[napi(catch_unwind)]
-    pub fn step_sync(&self) -> Result<Value> {
-        self.stepped.step_sync(true)
+    pub fn step_sync(&self, env: Env) -> Result<JsObject> {
+        self.stepped.step_sync(true)?.into_object(&env)
     }
 
     #[napi(catch_unwind)]
@@ -657,17 +808,25 @@ impl NativeRun {
             .step_async(&mut env, &pool, self.cancel.clone(), true)
     }
 
+    /// Answer the event the last step handed JavaScript. `bytes` are a file read's or a host
+    /// call's, and are the whole answer then.
     #[napi(catch_unwind)]
-    pub fn answer(&self, kind: String, answer: String) -> Result<()> {
-        let answer = read_answer(&kind, &answer)?;
+    pub fn answer(
+        &self,
+        kind: String,
+        answer: String,
+        bytes: Option<BufferSlice<'_>>,
+    ) -> Result<()> {
+        let answer = read_answer(&kind, &answer, bytes.as_deref())?;
         run_or_end(&self.stepped.inner, || {
-            self.stepped.with(|run| run.answer(answer).map_err(lib_err))
+            self.stepped
+                .with(|run| run.started()?.answer(answer).map_err(lib_err))
         })
     }
 
     #[napi(catch_unwind)]
     pub fn cancel(&self) {
-        self.cancel.cancel();
+        stop(&self.cancel);
     }
 
     /// How long JavaScript may wait on the gate or the tool the last step handed out.
@@ -677,15 +836,16 @@ impl NativeRun {
     }
 
     #[napi(catch_unwind)]
-    pub fn running_calls(&self) -> NativeRunningCalls {
-        NativeRunningCalls {
-            inner: self.running.clone(),
-        }
+    pub fn running_calls(&self) -> Result<NativeRunningCalls> {
+        let inner = self
+            .stepped
+            .with(|run| Ok(run.started()?.running_calls()))?;
+        Ok(NativeRunningCalls { inner })
     }
 
     #[napi(catch_unwind)]
     pub fn close(&self) {
-        self.cancel.cancel();
+        stop(&self.cancel);
         self.stepped.close();
     }
 
@@ -697,7 +857,7 @@ impl NativeRun {
     pub fn abandon(&self, env: Env, serve: JsFunction) {
         let _ = run_or_end(&self.stepped.inner, || {
             self.stepped.with(|run| {
-                wasiverse::internal::leave_run(run, |mount, request| {
+                wasiverse::internal::leave_run(run.started()?, |mount, request| {
                     serve_by_call(&env, &serve, mount, request)
                 });
                 Ok(())
@@ -714,11 +874,14 @@ pub struct NativeSession {
     session: Arc<Session>,
     program: String,
     turn_cancel: Mutex<CancelHandle>,
+    steps: Steps,
     running: RunningCalls,
     /// Waits for the session's end, off JavaScript's thread.
     end: wasiverse::internal::EndWatch,
     /// The number its served mounts know it by, so its close serves them.
     owner: u64,
+    /// The idle time and the lifetime it ends at, those left out resolved.
+    bounds: [Option<std::time::Duration>; 2],
 }
 
 /// A wait for a session's end, off JavaScript's thread.
@@ -741,14 +904,16 @@ impl Task for WaitEnded {
 }
 
 impl NativeSession {
-    fn new(session: Session, owner: u64) -> Self {
+    fn new(session: Session, owner: u64, bounds: [Option<std::time::Duration>; 2]) -> Self {
         Self {
             owner,
+            bounds,
             end: wasiverse::internal::end_watch(&session),
             program: session.program().to_string(),
             running: session.running_calls(),
             session: Arc::new(session),
             turn_cancel: Mutex::new(CancelHandle::new()),
+            steps: Steps::default(),
         }
     }
 
@@ -776,6 +941,15 @@ impl NativeSession {
             .map(|end| end.as_str().to_string())
     }
 
+    /// How long the session may be idle, and how long it may live, in milliseconds; `null` for
+    /// no bound.
+    #[napi(getter, catch_unwind)]
+    pub fn bounds_ms(&self) -> Vec<Option<f64>> {
+        self.bounds
+            .map(|d| d.map(|d| d.as_secs_f64() * 1000.0))
+            .to_vec()
+    }
+
     /// Resolves with why the session ended once it has, or `null` once `backstop_ms` has
     /// passed. It applies no bound itself; a test waits here for the session's timer.
     #[napi(catch_unwind)]
@@ -797,13 +971,20 @@ impl NativeSession {
     }
 
     #[napi(catch_unwind)]
-    pub fn start_turn(&self, code: String, options: String) -> Result<()> {
-        let mut opts = options::turn_options(&options_of(&options)?)?;
+    pub fn start_turn(
+        &self,
+        code: String,
+        options: String,
+        bytes: Vec<BufferSlice<'_>>,
+    ) -> Result<()> {
+        let mut sent = SentBytes::copied(&bytes);
+        let mut opts = options::turn_options(&options_of(&options)?, &mut sent)?;
         let cancel = CancelHandle::new();
         opts.cancel = Some(cancel.clone());
         session_or_end(&self.session, || {
             self.session.start(&code, opts).map_err(lib_err)
         })?;
+        self.steps.begin_again();
         if let Ok(mut slot) = self.turn_cancel.lock() {
             *slot = cancel;
         }
@@ -827,15 +1008,16 @@ impl NativeSession {
     /// step, and `serve` answers each file call it makes to a mount JavaScript serves, as at a
     /// close.
     #[napi(catch_unwind)]
-    pub fn step_sync(&self, env: Env, serve: JsFunction) -> Result<Value> {
+    pub fn step_sync(&self, env: Env, serve: JsFunction) -> Result<JsObject> {
         session_or_end(&self.session, || {
             options::serving(self.owner, server_of(env, serve), || {
                 planted("step");
                 self.session.step()
             })
-            .map(next_json)
+            .map(message_of)
             .map_err(lib_err)
-        })
+        })?
+        .into_object(&env)
     }
 
     #[napi(catch_unwind)]
@@ -845,24 +1027,28 @@ impl NativeSession {
         let step = move || {
             Ok(session_or_end(&session, || {
                 planted("step");
-                session.step().map(next_json).map_err(lib_err)
+                wasiverse::internal::step_turn_handing_out_sleeps(&session)
+                    .map(message_of)
+                    .map_err(lib_err)
             }))
         };
-        step_on_worker(&mut env, &pool, self.cancel_handle(), step)
+        step_on_worker(&mut env, &pool, &self.steps, self.cancel_handle(), step)
     }
 
-    /// Answer the event the last step handed JavaScript. `serve` answers each file call a panic
-    /// here makes as it gives the event up, so the turn's end closes the files on the mounts
-    /// JavaScript serves, as an abandon from JavaScript does.
+    /// Answer the event the last step handed JavaScript. `bytes` are a file read's or a host
+    /// call's, and are the whole answer then. `serve` answers each file call a panic here makes as
+    /// it gives the event up, so the turn's end closes the files on the mounts JavaScript serves,
+    /// as an abandon from JavaScript does.
     #[napi(catch_unwind)]
     pub fn answer(
         &self,
         env: Env,
         kind: String,
         answer: String,
+        bytes: Option<BufferSlice<'_>>,
         serve: Option<JsFunction>,
     ) -> Result<()> {
-        let answer = read_answer(&kind, &answer)?;
+        let answer = read_answer(&kind, &answer, bytes.as_deref())?;
         let answered = || {
             session_or_end(&self.session, || {
                 planted("answer");
@@ -877,7 +1063,7 @@ impl NativeSession {
 
     #[napi(catch_unwind)]
     pub fn cancel_turn(&self) {
-        self.cancel_handle().cancel();
+        stop(&self.cancel_handle());
     }
 
     #[napi(catch_unwind)]
@@ -912,8 +1098,15 @@ impl NativeSession {
 /// JavaScript's answer to the event of `kind` it was handed. An answer that cannot be read, for
 /// any reason, is that event's fault, so the turn goes on and nothing is left waiting: a file call
 /// fails with EIO and a recorded fault, a tool or a gate call fails as one that threw, and a host
-/// call gets no answer. Only an event of no kind this package answers is an error.
-fn read_answer(kind: &str, text: &str) -> Result<Answer> {
+/// call gets no answer. Only an event of no kind this package answers is an error. A file read's
+/// answer is its `bytes`, copied here once.
+fn read_answer(kind: &str, text: &str, bytes: Option<&[u8]>) -> Result<Answer> {
+    match (kind, bytes) {
+        ("file", Some(bytes)) => return Ok(Answer::File(Ok(FsReply::Bytes(bytes.to_vec())))),
+        ("raw", Some(bytes)) => return Ok(Answer::HostCall(Some(bytes.to_vec()))),
+        ("sleep", _) => return Ok(Answer::Slept),
+        _ => {}
+    }
     let why = match answer_json(text).and_then(|v| answer_of(&v)) {
         Ok(answer) if answers(kind, &answer) => return Ok(answer),
         Ok(_) => "it answers another kind of event".to_string(),
@@ -934,16 +1127,14 @@ fn read_answer(kind: &str, text: &str) -> Result<Answer> {
 
 /// Whether `answer` is one an event of `kind` takes.
 fn answers(kind: &str, answer: &Answer) -> bool {
-    let stopped = matches!(
-        answer,
-        Answer::Timeout | Answer::Cancelled | Answer::Ended { .. }
-    );
     match answer {
         Answer::File(_) => kind == "file",
         Answer::HostCall(_) => kind == "raw",
         Answer::Gate(_) => kind == "gate",
         Answer::Tool(_) => kind == "tool",
-        _ => stopped && (kind == "gate" || kind == "tool"),
+        Answer::Timeout => matches!(kind, "gate" | "tool" | "file" | "raw"),
+        Answer::Cancelled | Answer::Ended { .. } => matches!(kind, "gate" | "tool"),
+        _ => false,
     }
 }
 
@@ -988,7 +1179,7 @@ fn server_of(env: Env, serve: JsFunction) -> options::Server {
 }
 
 /// Answer a file call at a close by calling `serve` with the call as a turn's file event, and
-/// reading its answer as a turn's. A call that fails, or an answer that is not a file's, is the
+/// reading its answer, `{ text, bytes }`, as a turn's. A call that fails, or an answer that is not a file's, is the
 /// mount's fault.
 fn serve_by_call(
     env: &Env,
@@ -997,11 +1188,12 @@ fn serve_by_call(
     request: FsRequest,
 ) -> std::result::Result<FsReply, FsError> {
     let fault = |e: napi::Error| FsError::fault(Errno::Io, e.reason);
-    let event = file_event_json(mount, &request);
-    let arg = env.to_js_value(&event).map_err(fault)?;
-    let out = serve.call(None, &[arg]).map_err(fault)?;
-    let answer: String = env.from_js_value(out).map_err(fault)?;
-    match answer_of(&answer_json(&answer).map_err(fault)?).map_err(fault)? {
+    let event = file_event(mount, request).into_object(env).map_err(fault)?;
+    let out = serve.call(None, &[event]).map_err(fault)?;
+    let out = JsObject::try_from(out).map_err(fault)?;
+    let text: String = out.get_named_property("text").map_err(fault)?;
+    let bytes: Option<BufferSlice<'_>> = out.get_named_property("bytes").map_err(fault)?;
+    match read_answer("file", &text, bytes.as_deref()).map_err(fault)? {
         Answer::File(result) => result,
         _ => Err(FsError::fault(
             Errno::Io,
@@ -1018,10 +1210,8 @@ mod tests {
     struct Toy(Arc<std::sync::atomic::AtomicUsize>);
 
     impl Stepper for Toy {
-        fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
-            Err(wasiverse::Error::Invalid {
-                message: "toy".into(),
-            })
+        fn step_once(&mut self, _sleeps: bool) -> Result<Next> {
+            Err(invalid("toy"))
         }
         fn wait_limit(&self) -> Option<std::time::Duration> {
             None
@@ -1061,7 +1251,7 @@ mod tests {
         let other = r#"{"kind":"gate","allow":true}"#;
         for text in garbage.iter().copied().chain([other]) {
             for kind in ["file", "tool", "raw"] {
-                let read = read_answer(kind, text);
+                let read = read_answer(kind, text, None);
                 let faulted = match (kind, read) {
                     ("file", Ok(Answer::File(Err(e)))) => e.is_fault,
                     ("tool", Ok(Answer::Tool(Err(wasiverse::Error::Invalid { .. })))) => true,
@@ -1073,16 +1263,52 @@ mod tests {
         }
         for text in garbage {
             let gated = matches!(
-                read_answer("gate", text),
+                read_answer("gate", text, None),
                 Ok(Answer::Gate(Err(wasiverse::Error::Invalid { .. })))
             );
             assert!(gated, "gate: {}", &text[..text.len().min(60)]);
         }
         assert!(matches!(
-            read_answer("gate", other),
+            read_answer("gate", other, None),
             Ok(Answer::Gate(Ok(true)))
         ));
-        assert!(read_answer("nothing", "{}").is_err());
+        assert!(read_answer("nothing", "{}", None).is_err());
+    }
+
+    /// Bytes beside an answer are a file read's alone.
+    #[test]
+    fn bytes_beside_an_answer_are_a_file_read_s_or_a_host_call_s() {
+        let read = read_answer("file", "", Some(&[0, 255]));
+        assert!(matches!(read, Ok(Answer::File(Ok(FsReply::Bytes(b)))) if b == [0, 255]));
+        let empty = read_answer("file", "", Some(&[]));
+        assert!(matches!(empty, Ok(Answer::File(Ok(FsReply::Bytes(b)))) if b.is_empty()));
+        assert!(matches!(
+            read_answer("raw", "", Some(&[1])),
+            Ok(Answer::HostCall(Some(b))) if b == [1]
+        ));
+        assert!(matches!(
+            read_answer("gate", "", Some(&[1])),
+            Ok(Answer::Gate(Err(_)))
+        ));
+    }
+
+    /// A run that starts in its first step gives its start's error there, and has ended after.
+    #[test]
+    fn a_run_started_later_gives_its_start_s_error_at_its_first_step() {
+        let run = NativeRun::later(|_| Err(invalid("the start's own")));
+        assert!(run.stepped.wait_ms().is_none());
+        let first = run.stepped.step_sync(true).err().unwrap();
+        assert!(
+            first.reason.ends_with("the start's own"),
+            "{}",
+            first.reason
+        );
+        let second = run.stepped.step_sync(true).err().unwrap();
+        assert!(
+            second.reason.ends_with("the run has ended"),
+            "{}",
+            second.reason
+        );
     }
 
     #[test]
@@ -1090,7 +1316,7 @@ mod tests {
         let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stepped = Stepped::new(Toy(Arc::clone(&closes)));
         stepped.claim().unwrap();
-        let _ = step_locked(&stepped.inner, false, &stepped.close_requested);
+        let _ = step_locked(&stepped.inner, true, false, &stepped.close_requested);
         stepped.close();
         assert_eq!(
             closes.load(Ordering::SeqCst),
@@ -1107,7 +1333,7 @@ mod tests {
         let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stepped = Stepped::new(Toy(Arc::clone(&closes)));
         stepped.claim().unwrap();
-        let _ = step_locked(&stepped.inner, false, &stepped.close_requested);
+        let _ = step_locked(&stepped.inner, true, false, &stepped.close_requested);
         stepped.close();
         {
             // JavaScript reads a getter at the instant the step ends.

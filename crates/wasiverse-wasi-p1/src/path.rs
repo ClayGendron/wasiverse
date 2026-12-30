@@ -318,6 +318,7 @@ mod tests {
             "lpt0.txt",
             "Com\u{b2}",
             "CONIN$",
+            "con\u{131}n$",
             "conout$.txt",
             "con .txt",
             "nul ",

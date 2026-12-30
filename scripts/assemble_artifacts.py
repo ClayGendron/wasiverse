@@ -32,8 +32,8 @@ PACKAGES = {
     "zlib": "1.3.2",
     "bzip2": "1.0.8",
     "xz": "5.8.4",
-    "sqlite-autoconf": "3540100",  # SQLite 3.54.1, named as its pin names it
-    "zstd": "1.5.7",  # libzstd, linked into _zstd
+    "sqlite-autoconf": "3550000",  # SQLite 3.55.0, named as its pin names it
+    "zstd": "1.6.0",  # libzstd, linked into _zstd
     "python-dateutil": "2.9.0.post0",
     "tzdata": "2026.6",
     "six": "1.17.0",
@@ -44,7 +44,7 @@ PACKAGES = {
     "matplotlib": "3.11.2",
     "pillow": "13.0.0",
     "kiwisolver": "1.5.1",
-    "freetype": "2.14.3",
+    "freetype": "2.15.0",
     "harfbuzz": "14.1.0",
     "sheenbidi": "3.0.0",
     "libraqm": "0.10.5",
@@ -61,20 +61,20 @@ PACKAGES = {
     # lxml: the package and its two C libraries, linked in.
     "libxml2": "2.15.4",
     "libxslt": "1.1.45",
-    "lxml": "6.1.3",
+    "lxml": "6.2.1",
     # tier A: thirty pure-Python distributions, in the order they were chosen in
     "openpyxl": "3.1.5",
     "et-xmlfile": "2.0.0",
     "xlsxwriter": "3.2.9",
     "xlrd": "2.0.2",
-    "pypdf": "6.21.4",
+    "pypdf": "7.4.2",
     "beautifulsoup4": "4.15.0",
     "soupsieve": "4.1.1",
     "html5lib": "1.1",
     "webencodings": "0.6.1",
     "defusedxml": "0.7.1",
     "xmltodict": "1.0.4",
-    "pyyaml": "6.0.3",
+    "pyyaml": "6.0.5",
     "tomli-w": "1.2.0",
     "jinja2": "3.1.6",
     "markupsafe": "3.0.4",
@@ -101,7 +101,7 @@ PACKAGES = {
     "scikit-learn": "1.9.1",
     # seaborn and reportlab: pure Python, seaborn from its sdist, reportlab its wheel
     "seaborn": "0.13.2",
-    "reportlab": "5.0.1",
+    "reportlab": "5.2.0",
     # statsmodels: the package, its bundled code and its public-domain datasets, under
     # its notice; its formula engine formulaic and formulaic's two requirements, pure wheels.
     "statsmodels": "0.15.0",
@@ -113,7 +113,7 @@ PACKAGES = {
     "python-docx": "1.2.0",
     "python-pptx": "1.0.2",
     # pdfplumber, its pure wheel, and pdfminer.six, which it pins exactly, from its sdist with its
-    # carried patch; xarray from its sdist, with the notices of the code it adapts
+    # carried patches; xarray from its sdist, with the notices of the code it adapts
     "pdfplumber": "0.11.10",
     "pdfminer-six": "20260107",
     "xarray": "2026.9.0",
@@ -137,9 +137,9 @@ PACKAGES = {
     # folium and branca from their sdists, each with its carried patch
     "pytz": "2026.6",
     "rich": "15.0.0",
-    "markdown-it-py": "4.3.0",
+    "markdown-it-py": "4.4.0",
     "mdurl": "0.1.2",
-    "pygments": "2.21.0",
+    "pygments": "2.21.1",
     "faker": "40.54.0",
     "folium": "0.20.0",
     "branca": "0.8.2",
@@ -193,7 +193,7 @@ WHEELS = {
     "et-xmlfile": "et_xmlfile-2.0.0-py3-none-any.whl",
     "xlsxwriter": "xlsxwriter-3.2.9-py3-none-any.whl",
     "xlrd": "xlrd-2.0.2-py2.py3-none-any.whl",
-    "pypdf": "pypdf-6.21.4-py3-none-any.whl",
+    "pypdf": "pypdf-7.4.2-py3-none-any.whl",
     "beautifulsoup4": "beautifulsoup4-4.15.0-py3-none-any.whl",
     "soupsieve": "soupsieve-4.1.1-py3-none-any.whl",
     "html5lib": "html5lib-1.1-py2.py3-none-any.whl",
@@ -216,7 +216,7 @@ WHEELS = {
     "cloudpickle": "cloudpickle-3.1.2-py3-none-any.whl",
     "threadpoolctl": "threadpoolctl-3.7.0-py3-none-any.whl",
     "narwhals": "narwhals-2.27.1-py3-none-any.whl",
-    "reportlab": "reportlab-5.0.1-py3-none-any.whl",  # its other parts are below
+    "reportlab": "reportlab-5.2.0-py3-none-any.whl",  # its other parts are below
     # statsmodels' formula engine
     "formulaic": "formulaic-1.2.2-py3-none-any.whl",
     "interface-meta": "interface_meta-2.0.1-py3-none-any.whl",
@@ -229,9 +229,9 @@ WHEELS = {
     # each with more notices below
     "pytz": "pytz-2026.6-py2.py3-none-any.whl",
     "rich": "rich-15.0.0-py3-none-any.whl",
-    "markdown-it-py": "markdown_it_py-4.3.0-py3-none-any.whl",
+    "markdown-it-py": "markdown_it_py-4.4.0-py3-none-any.whl",
     "mdurl": "mdurl-0.1.2-py3-none-any.whl",
-    "pygments": "pygments-2.21.0-py3-none-any.whl",
+    "pygments": "pygments-2.21.1-py3-none-any.whl",
     "faker": "faker-40.54.0-py3-none-any.whl",
     "xyzservices": "xyzservices-2026.9.1-py3-none-any.whl",
     # pydantic and the two it imports beside typing-extensions
@@ -565,7 +565,7 @@ PURE_NOTICES = {
         ("pygments/lexers/robotframework.py", 11, 23, ("Nokia Siemens Networks", "Apache")),
         ("pygments/styles/solarized.py", 5, 8, ("Solarized", "licensed under MIT")),
         ("pygments/formatters/terminal256.py", 7, 9, ("xterm256-conv", "Wolfgang Frisch")),
-        ("pygments/lexers/configs.py", 1130, 1130, ("adapted from CPython's tomllib",)),
+        ("pygments/lexers/configs.py", 1165, 1165, ("adapted from CPython's tomllib",)),
     ),
     "faker": (
         ("faker/providers/geo/__init__.py", 13, 13, ("geonames.org", "Attribution 3.0")),
@@ -669,7 +669,7 @@ plotly/data/__init__.py states; the others state none:
 # its wheel's LICENSE. (file, words the block must hold, what the heading says.) Sarna's notice
 # heads seven files of reportlab/graphics/barcode/, named in the heading, outside the compared
 # bytes; the QR encoder's names the MIT licence, whose text follows it.
-REPORTLAB_WHEEL = "reportlab-5.0.1-py3-none-any.whl"
+REPORTLAB_WHEEL = "reportlab-5.2.0-py3-none-any.whl"
 SARNA_FILES = ("__init__", "code128", "code39", "code93", "common", "fourstate", "usps")
 REPORTLAB_NOTICES = (
     (
@@ -782,7 +782,7 @@ claim that they are met.
 HOST_FEATURES_RECIPE = "recipes/reactor_bootstrap.py"
 HOST_FEATURE_WORD = re.compile(r"[a-z][a-z0-9-]*")
 PREIMPORT_RECIPE = "recipes/reactor_main.c"
-PREIMPORT_DEFINE = re.compile(r'^#define PREIMPORT "import (.*)"\s*$', re.M)
+PREIMPORT_DEFINE = re.compile(r'^#define PREIMPORT((?: \\\n    "[^"\\]*")+)$', re.M)
 LICENCE_NAME = re.compile(r"(LICEN[CS]E|COPYING|NOTICE)[^/]*$", re.I)
 # What a program imports to use each distribution: a starting image of every package imports it.
 SNAPSHOT_PACKAGES_RECIPE = "recipes/snapshot-packages.txt"
@@ -816,11 +816,15 @@ def host_features(text: str) -> str:
 
 def preimport_list(text: str) -> str:
     """The modules the snapshot pre-imports, as MANIFEST's x-preimport line names them, read from
-    the recipe's one `#define PREIMPORT "import …"`; none, or more than one, stops the build."""
+    the recipe's one `#define PREIMPORT`, whose strings together are one import statement; none,
+    or more than one, stops the build."""
     found = PREIMPORT_DEFINE.findall(text)
     if len(found) != 1:
         raise SystemExit(f"{PREIMPORT_RECIPE}: {len(found)} '#define PREIMPORT' lines, not one")
-    return found[0]
+    names = re.fullmatch(r"import (.+)", "".join(re.findall('"(.*)"', found[0])))
+    if names is None:
+        raise SystemExit(f"{PREIMPORT_RECIPE}: PREIMPORT is not one import statement")
+    return names[1]
 
 
 def snapshot_packages(text: str, packages: dict[str, str]) -> list[tuple[str, list[str]]]:
@@ -967,7 +971,7 @@ def hacl_notice(cp: Path) -> bytes:
 
 def sqlite_notice(b: Path) -> bytes:
     """SQLite has no licence file: it is public domain, and its blessing heads each source file."""
-    text = (b / "sqlite-autoconf-3540100" / "sqlite3.h").read_text()
+    text = (b / "sqlite-autoconf-3550000" / "sqlite3.h").read_text()
     end = text.index("*/")
     if "disclaims copyright" not in text[:end] or "May you do good" not in text[:end]:
         raise SystemExit("sqlite3.h no longer opens with SQLite's blessing")
@@ -1632,9 +1636,9 @@ def pygments_parts(d: Path) -> list[tuple[str, bytes]]:
     apache = f"wasi-libc-{LINE['WASI_LIBC_COMMIT']}-LICENSE-APACHE"  # the plain Apache-2.0 text
     wheel = WHEELS["pygments"]
     with zipfile.ZipFile(io.BytesIO(pinned_bytes(d, wheel))) as z:
-        authors = z.read("pygments-2.21.0.dist-info/licenses/AUTHORS")
+        authors = z.read("pygments-2.21.1.dist-info/licenses/AUTHORS")
     return [
-        (f"{wheel}: pygments-2.21.0.dist-info/licenses/AUTHORS", authors),
+        (f"{wheel}: pygments-2.21.1.dist-info/licenses/AUTHORS", authors),
         *pure_notice_parts(d, "pygments"),
         ("pygments/lexers/configs.py and CPython's tomllib", PYGMENTS_TOMLLIB_NOTICE.encode()),
         (
@@ -1815,16 +1819,16 @@ def main() -> None:
         "zstd": [
             (
                 "zstd LICENSE (BSD-3-Clause, the side of its dual licence this set takes)",
-                (b / "zstd-1.5.7" / "LICENSE").read_bytes(),
+                (b / "zstd-1.6.0" / "LICENSE").read_bytes(),
             ),
             (
                 "zstd lib/dictBuilder/divsufsort.c (libdivsufsort-lite), its head comment",
-                head_notice(b / "zstd-1.5.7" / "lib" / "dictBuilder" / "divsufsort.c", ZSTD_MIT),
+                head_notice(b / "zstd-1.6.0" / "lib" / "dictBuilder" / "divsufsort.c", ZSTD_MIT),
             ),
         ],
         # FreeType's BDF and PCF drivers are built, so their notices ship.
         "freetype": [
-            (f"FreeType {n}", (b / "freetype-2.14.3" / n).read_bytes())
+            (f"FreeType {n}", (b / "freetype-2.15.0" / n).read_bytes())
             for n in ("LICENSE.TXT", "docs/FTL.TXT", "src/bdf/README", "src/pcf/README")
         ],
         "harfbuzz": [
@@ -1863,7 +1867,7 @@ def main() -> None:
             for n, words in LIBXML2_NOTICES
         ],
         "libxslt": [("libxslt Copyright", (b / "libxslt-1.1.45" / "Copyright").read_bytes())],
-        "lxml": [(f"lxml {n}", (b / "lxml-6.1.3" / n).read_bytes()) for n in LXML_NOTICES],
+        "lxml": [(f"lxml {n}", (b / "lxml-6.2.1" / n).read_bytes()) for n in LXML_NOTICES],
         # Apache-2.0 headed by its CNRI derivation, then the modified file
         "regex": [
             ("regex LICENSE.txt", (b / "regex-2026.9.29" / "LICENSE.txt").read_bytes()),
@@ -1881,7 +1885,7 @@ def main() -> None:
         "statsmodels": statsmodels_parts(b / STATSMODELS_TOP, d),
         **{pkg: wheel_licences(d / wheel) for pkg, wheel in WHEELS.items()},
         # the sdists' notices from their trees
-        "pyyaml": [("PyYAML LICENSE", (b / "pyyaml-6.0.3" / "LICENSE").read_bytes())],
+        "pyyaml": [("PyYAML LICENSE", (b / "pyyaml-6.0.5" / "LICENSE").read_bytes())],
         "markupsafe": [
             ("MarkupSafe LICENSE.txt", (b / "markupsafe-3.0.4" / "LICENSE.txt").read_bytes())
         ],

@@ -1,5 +1,5 @@
 versions python=3.15
-libzstd 1.5.7
+libzstd 1.6.0
 payload 97248 ee1e501663e5cc7967c6c4fbd9e3b347
 bz2 level 9 68382 f1d4fda3a8ccb898d367cf77dc7aece9 round-trip True
 xz preset 6 crc64 66996 a3bd03c52cac8e28a1b871ba8512de72 round-trip True

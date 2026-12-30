@@ -18,6 +18,7 @@ import sys
 import tarfile
 import threading
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1038,9 +1039,14 @@ def test_every_image_is_pinned_by_digest_and_a_line_without_one_is_refused() -> 
 # The committed pins of a lane without Stage 1.
 
 COMMITTED = REPO_ROOT / "manifests" / "artifacts.toml"
-# The release the committed catalog names. A release job puts its own catalog in its place, for
-# its own tag, so the checks read the tag there.
-COMMITTED_TAG = str(tomllib.loads(COMMITTED.read_text(encoding="utf-8"))["release_tag"])
+# The releases the committed catalog's programs come from, each once and in order. A release job
+# puts its own catalog in its place, for its own tag, so the checks read the tags there.
+COMMITTED_TAGS = list(
+    dict.fromkeys(
+        str(program["release_tag"])
+        for program in tomllib.loads(COMMITTED.read_text(encoding="utf-8"))["programs"]
+    )
+)
 
 
 def published_release(tmp: Path, manifest: str) -> Path:
@@ -1066,14 +1072,19 @@ def committed_copy(tmp: Path, text: str) -> Path:
     return path
 
 
-def check_pins(manifest: Path, release: Path, tag: str = COMMITTED_TAG) -> Any:
-    args = ["check", "--manifest", str(manifest), "--release", f"{tag}={release}"]
+def check_pins(manifest: Path, release: Path, tags: Iterable[str] = COMMITTED_TAGS) -> Any:
+    """Check the pins against one folder, which stands for the release under each of the tags."""
+    args = ["check", "--manifest", str(manifest)]
+    for tag in tags:
+        args += ["--release", f"{tag}={release}"]
     return run_script("committed_pins", *args)
 
 
 def test_the_committed_pins_name_each_release_once() -> None:
     done = run_script("committed_pins", "tags", "--manifest", str(COMMITTED))
-    assert (done.returncode, done.stdout) == (0, f"{COMMITTED_TAG}\n"), done.stderr
+    assert (done.returncode, done.stdout) == (0, "".join(f"{tag}\n" for tag in COMMITTED_TAGS)), (
+        done.stderr
+    )
 
 
 def test_a_manifest_its_release_published_passes(tmp_path: Path) -> None:
@@ -1083,13 +1094,39 @@ def test_a_manifest_its_release_published_passes(tmp_path: Path) -> None:
     assert done.stdout.startswith("committed pins: ")
 
 
+def with_another_reactor(manifest: str) -> str:
+    """The manifest with another digest pinned for JavaScript's reactor."""
+    old = 'local_path = "js/js-reactor.wasm"\nasset_name = "js-reactor.wasm.zst"\nsha256 = "'
+    assert old in manifest
+    start = manifest.index(old) + len(old)
+    return manifest[:start] + "0" * 64 + manifest[start + 64 :]
+
+
+def test_each_program_is_held_to_the_release_it_names(tmp_path: Path) -> None:
+    """Of two releases that differ in JavaScript's reactor, only the one JavaScript names counts."""
+    text = COMMITTED.read_text(encoding="utf-8")
+    folders = []
+    for name, manifest in (("same", text), ("other", with_another_reactor(text))):
+        (tmp_path / name).mkdir()
+        folders.append(published_release(tmp_path / name, manifest))
+    same, other = folders
+    named = re.compile(r'(?m)^(name = "js"\n(?:.+\n)*?release_tag = )"[^"]+"$')
+    two, moved = named.subn(r'\1"programs-of-js"', text)
+    assert moved == 1
+    catalog = committed_copy(tmp_path, two)
+    for js, rest, code in ((same, other, 0), (other, same, 1)):
+        releases = [f"programs-of-js={js}", *(f"{tag}={rest}" for tag in COMMITTED_TAGS)]
+        for given in (releases, releases[::-1]):
+            args = [word for release in given for word in ("--release", release)]
+            done = run_script("committed_pins", "check", "--manifest", str(catalog), *args)
+            assert done.returncode == code, done.stderr
+            assert ("js js/js-reactor.wasm: sha256" in done.stderr) == bool(code)
+
+
 def test_one_changed_pin_fails_and_names_its_file(tmp_path: Path) -> None:
     text = COMMITTED.read_text(encoding="utf-8")
     release = published_release(tmp_path, text)
-    old = 'local_path = "js/js-reactor.wasm"\nasset_name = "js-reactor.wasm.zst"\nsha256 = "'
-    assert old in text
-    start = text.index(old) + len(old)
-    changed = text[:start] + "0" * 64 + text[start + 64 :]
+    changed = with_another_reactor(text)
     done = check_pins(committed_copy(tmp_path, changed), release)
     assert done.returncode == 1
     assert "js js/js-reactor.wasm: sha256" in done.stderr
@@ -1134,11 +1171,11 @@ def test_a_file_the_release_sums_do_not_carry_fails(tmp_path: Path) -> None:
 def test_a_release_not_given_and_a_strange_tag_are_refused(tmp_path: Path) -> None:
     text = COMMITTED.read_text(encoding="utf-8")
     release = published_release(tmp_path, text)
-    done = check_pins(COMMITTED, release, tag="wasiverse-v9.9.9")
+    done = check_pins(COMMITTED, release, tags=["wasiverse-v9.9.9"])
     assert done.returncode == 1
-    assert f"no release folder for {COMMITTED_TAG}" in done.stderr
-    assert f'"{COMMITTED_TAG}"' in text
-    strange = committed_copy(tmp_path, text.replace(f'"{COMMITTED_TAG}"', '"../v0"'))
+    assert f"no release folder for {COMMITTED_TAGS[0]}" in done.stderr
+    assert f'"{COMMITTED_TAGS[0]}"' in text
+    strange = committed_copy(tmp_path, text.replace(f'"{COMMITTED_TAGS[0]}"', '"../v0"'))
     done = run_script("committed_pins", "tags", "--manifest", str(strange))
     assert done.returncode == 1
     assert "not a release tag" in done.stderr

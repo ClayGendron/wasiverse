@@ -23,6 +23,7 @@ from tests._fixtures import (
     TEST_ARTIFACTS_DIR,
     TEST_CACHE_DIR,
     absent,
+    release_tag,
 )
 from tests.manual_examples import (
     FIXTURES_DIR,
@@ -56,10 +57,6 @@ def programs() -> list[dict[str, object]]:
     found = _manifest()["programs"]
     assert isinstance(found, list)
     return [dict(p) for p in found]
-
-
-def release_tag() -> str:
-    return str(_manifest()["release_tag"])
 
 
 def first_example(program: str) -> Example:
@@ -127,7 +124,7 @@ def stage(command: Path, store: Path, program: str) -> None:
     is a hard link where the file system allows one, because the Python library will not open a
     store file through a symbolic link."""
     if program == "python":
-        base = store / release_tag()
+        base = store / release_tag("python")
         for entry in _files(program):
             asset = str(entry["asset_name"])
             target = base / str(entry["local_path"])

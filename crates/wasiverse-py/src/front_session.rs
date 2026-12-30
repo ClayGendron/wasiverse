@@ -3,16 +3,19 @@
 //! as a run is; the file operations that come while the session opens or closes go to a Python
 //! callable, which takes the lock only for that call.
 
-use crate::convert::{host_request_to_py, parse_fs_reply};
+use crate::callers_code;
+use crate::convert::{file_record_to_py, host_request_to_py, parse_fs_reply};
 use crate::front::{
     error_to_py, get, named, named_seconds, next_to_py, output_keep, run_options, shared,
 };
 use crate::snapshot::NativeSnapshot;
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyException, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use wasiverse::internal::CallerLeft;
 use wasiverse::{
     Answer, CancelHandle, Errno, FsError, FsReply, FsRequest, HandleFileProvider, OnOutput,
     Session, SessionOptions, TurnOptions,
@@ -29,13 +32,53 @@ impl HandleFileProvider for PythonMount {
         let Some(serve) = &self.serve else {
             return Err(FsError::errno(Errno::NoSys));
         };
-        Python::with_gil(|py| -> PyResult<Result<FsReply, FsError>> {
+        let closes = matches!(request, FsRequest::Close { .. });
+        let served = callers_code::call(|py| -> PyResult<Result<FsReply, FsError>> {
             let req = host_request_to_py(py, request)?;
-            let reply = serve.call1(py, (req,))?;
-            parse_fs_reply(reply.bind(py).downcast::<PyDict>()?)
-        })
-        .unwrap_or_else(|_| Err(FsError::errno(Errno::Io)))
+            let req = req.bind(py).cast::<PyDict>()?;
+            let mut reply = serve.call1(py, (req,));
+            let mut first = None;
+            // An exception that came before the mount was asked to close the file is a signal's
+            // handler's, so the mount is asked again. The tries are bounded, for one that raises
+            // each time.
+            for _ in 0..2 {
+                match reply {
+                    Err(e) if closes && !req.contains("asked")? => {
+                        first = first.or(Some(e));
+                        reply = serve.call1(py, (req,));
+                    }
+                    _ => break,
+                }
+            }
+            for e in first.iter().chain(reply.as_ref().err()) {
+                leave_by_an_interrupt(py, e);
+            }
+            parse_fs_reply(reply?.bind(py).cast::<PyDict>()?)
+        });
+        served.unwrap_or_else(|_| Err(FsError::errno(Errno::Io)))
     }
+}
+
+/// Unwind with `e` when it is an exception that ends a program, such as `KeyboardInterrupt`, and
+/// not an error of the provider's. What is under way lets its files go on the way up, and
+/// [`unless_left`] raises it again.
+fn leave_by_an_interrupt(py: Python<'_>, e: &PyErr) {
+    if !e.is_instance_of::<PyException>(py) {
+        std::panic::resume_unwind(Box::new(CallerLeft(Box::new(e.clone_ref(py)))));
+    }
+}
+
+/// Call `f`, and give the exception that [`leave_by_an_interrupt`] unwound with, if one did.
+pub(crate) fn unless_left<T>(f: impl FnOnce() -> T) -> PyResult<T> {
+    std::panic::catch_unwind(AssertUnwindSafe(f)).map_err(|payload| {
+        match payload
+            .downcast::<CallerLeft>()
+            .map(|left| left.0.downcast::<PyErr>())
+        {
+            Ok(Ok(e)) => *e,
+            Ok(Err(other)) | Err(other) => std::panic::resume_unwind(other),
+        }
+    })
 }
 
 /// The front door's session options from the dict Python's layer builds of its checked
@@ -142,14 +185,14 @@ fn timeout_named(d: &Bound<'_, PyDict>) -> PyResult<Option<Option<std::time::Dur
 
 /// A turn's own limit as the caller left it: a key the dict lacks is the session's, `None`
 /// lifts the limit for this turn, and a value sets it.
-fn turn_limit<'py, T: FromPyObject<'py>>(
+fn turn_limit<'py, T: FromPyObjectOwned<'py>>(
     d: &Bound<'py, PyDict>,
     key: &str,
 ) -> PyResult<Option<Option<T>>> {
     match d.get_item(key)? {
         None => Ok(None),
         Some(v) if v.is_none() => Ok(Some(None)),
-        Some(v) => Ok(Some(Some(v.extract()?))),
+        Some(v) => v.extract().map(|v| Some(Some(v))).map_err(Into::into),
     }
 }
 
@@ -234,7 +277,8 @@ impl NativeDoorSession {
         let session = self
             .session()
             .ok_or_else(|| PyRuntimeError::new_err("the session is gone"))?;
-        py.allow_threads(|| f(session)).map_err(error_to_py)
+        py.detach(|| unless_left(|| f(session)))?
+            .map_err(error_to_py)
     }
 
     /// Read the session with Python's lock released; `None` once a forked child let go of it.
@@ -244,7 +288,7 @@ impl NativeDoorSession {
         f: impl FnOnce(&Session) -> Option<T> + Send,
     ) -> Option<T> {
         let session = self.session()?;
-        py.allow_threads(|| f(session))
+        py.detach(|| f(session))
     }
 }
 
@@ -264,9 +308,25 @@ impl NativeDoorSession {
     }
 
     /// Run the turn to its next event or its end, as `NativeRun.step` does.
-    fn step(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let next = self.with(py, |s| s.step())?;
+    #[pyo3(signature = (sleeps=false))]
+    fn step(&self, py: Python<'_>, sleeps: bool) -> PyResult<Py<PyAny>> {
+        let next = self.with(py, move |s| match sleeps {
+            true => wasiverse::internal::step_turn_handing_out_sleeps(s),
+            false => s.step(),
+        })?;
         next_to_py(py, next)
+    }
+
+    /// The time of the sleep the last step handed out has passed, or the turn was stopped.
+    fn answer_slept(&self, py: Python<'_>) -> PyResult<()> {
+        self.with(py, |s| s.answer(Answer::Slept))
+    }
+
+    /// Whether the turn was told to stop, or the session has ended.
+    fn is_cancelled(&self, py: Python<'_>) -> bool {
+        let told = (self.turn_cancel.lock())
+            .is_ok_and(|slot| slot.as_ref().is_some_and(CancelHandle::is_cancelled));
+        told || self.read(py, Session::ended_reason).is_some()
     }
 
     #[pyo3(signature = (response=None))]
@@ -372,13 +432,40 @@ impl NativeDoorSession {
     }
 
     /// End the session, running the program's own shutdown within the session's bound. It waits,
-    /// with Python's lock released, for a step or a shutdown under way on another thread; from
-    /// the thread doing it, it records the close and returns.
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
-        self.with(py, |s| {
-            s.close();
-            Ok(())
-        })
+    /// with Python's lock released, for a step or a shutdown under way on another thread, and no
+    /// longer than `within_s` when that is given; from the thread doing it, it records the close
+    /// and returns. What went wrong on the mounts as
+    /// this call ran the shutdown comes back as a turn's record does, or `None` when nothing
+    /// did.
+    #[pyo3(signature = (within_s=None))]
+    fn close(&self, py: Python<'_>, within_s: Option<f64>) -> PyResult<Option<Py<PyAny>>> {
+        let longest = match within_s {
+            Some(secs) => crate::front::seconds_of("within_s", secs)?,
+            None => std::time::Duration::MAX,
+        };
+        let record = self.with(py, |s| Ok(wasiverse::internal::close(s, longest)))?;
+        if record.faults.is_empty() && record.refused.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(file_record_to_py(py, record)?.into_any()))
+    }
+
+    /// Call `work` once the process's timer has ended the session, at its idle time or its
+    /// lifetime. It is called on a thread of its own, so a thread that holds Python's lock
+    /// keeps no other session past its time.
+    fn at_timed_end(&self, work: Py<PyAny>) {
+        let Some(session) = self.session() else {
+            return;
+        };
+        wasiverse::internal::at_timed_end(session, move || {
+            let call = move || {
+                // A process that is shutting Python down frees what `work` would free.
+                callers_code::call_from_our_thread(|py| drop(work.call0(py)));
+            };
+            let _ = std::thread::Builder::new()
+                .name("wasiverse-timed-end".into())
+                .spawn(call);
+        });
     }
 
     /// Give up the event the last step handed this thread, which it will never answer: the turn
@@ -436,6 +523,6 @@ impl NativeDoorSession {
             Some(session) => wasiverse::internal::end_watch(session),
             None => return Ok(None),
         };
-        Ok(py.allow_threads(move || watch.wait(backstop)))
+        Ok(py.detach(move || watch.wait(backstop)))
     }
 }

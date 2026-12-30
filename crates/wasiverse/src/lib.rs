@@ -35,6 +35,7 @@ mod lower;
 mod options;
 mod private_root;
 mod program;
+mod read_ahead;
 pub mod results;
 mod session;
 mod snapshot;

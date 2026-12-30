@@ -52,12 +52,12 @@ for step in STEPS:
 ```
 
 ```text
-run    4,765.8 million instructions {'east': 165, 'north': 45, 'west': 110}
-run    4,765.2 million instructions 3 rows
-run    4,762.7 million instructions 320
+run    2,987.5 million instructions {'east': 165, 'north': 45, 'west': 110}
+run    2,986.7 million instructions 3 rows
+run    2,984.4 million instructions 320
 ```
 
-Every step costs about 4.8 billion instructions. Almost all of it is the load, paid three times.
+Every step costs about 3 billion instructions. Almost all of it is the load, paid three times.
 
 Step three prints 320, the right answer. The mistake in step two did not reach it. Nothing else from step two reached it either. A fresh run isolates each step completely, and it pays for that with a full load each time.
 
@@ -73,19 +73,19 @@ with wasiverse.open_session("python", grants=grants) as session:
 ```
 
 ```text
-load   4,494.9 million instructions
-turn       4.2 million instructions {'east': 165, 'north': 45, 'west': 110}
-turn       3.5 million instructions 3 rows
+load   2,907.7 million instructions
+turn       4.1 million instructions {'east': 165, 'north': 45, 'west': 110}
+turn       3.4 million instructions 3 rows
 turn       1.0 million instructions 155
 ```
 
-The load costs about 4.5 billion instructions, once. Each step after it costs a few million, because pandas and `sales` are already in memory.
+The load costs about 2.9 billion instructions, once. Each step after it costs a few million, because pandas and `sales` are already in memory.
 
 Step three prints 155. That is wrong. Step two replaced `sales`, and the session kept the replacement, as it keeps everything. A session carries every turn's work forward, the good and the bad alike.
 
 ## Copies From a Snapshot
 
-A snapshot is a session's memory, saved. A session opened from a snapshot is a fork. It starts with that memory in place, and it has its own copy. Nothing one fork does reaches another fork or the snapshot.
+A snapshot is a session's memory, saved. A session opened from a snapshot is a fork. It starts with that memory in place. Nothing one fork does reaches another fork or the snapshot.
 
 `make_snapshot` runs the load once and returns the snapshot. Each step then runs in a fork of its own.
 
@@ -99,13 +99,13 @@ for step in STEPS:
 ```
 
 ```text
-load   4,556.0 million instructions
-fork       6.7 million instructions {'east': 165, 'north': 45, 'west': 110}
-fork       6.5 million instructions 3 rows
+load   2,960.6 million instructions
+fork       6.6 million instructions {'east': 165, 'north': 45, 'west': 110}
+fork       6.2 million instructions 3 rows
 fork       3.7 million instructions 320
 ```
 
-The load costs about 4.6 billion instructions, once. Each step costs a few million, as in the session.
+The load costs about 3 billion instructions, once. Each step costs a few million, as in the session.
 
 Step three prints 320, the right answer. It started from the snapshot, where `sales` still has every row. A fork per step costs about what a session's turn costs, and it is as isolated as a fresh run. It also keeps nothing between steps. A step that needs an earlier step's result must run in the same fork, or the result must be in the snapshot.
 
@@ -113,9 +113,9 @@ Step three prints 320, the right answer. It started from the snapshot, where `sa
 
 | | First step | Each later step | Does step two's mistake reach step three? |
 |---|---|---|---|
-| A fresh run | About 4.8 billion | About 4.8 billion | No |
-| A session | About 4.5 billion for the load, then a few million | A few million | Yes |
-| A fork per step | About 4.6 billion for the snapshot, once, then a few million | A few million | No |
+| A fresh run | About 3 billion | About 3 billion | No |
+| A session | About 2.9 billion for the load, then a few million | A few million | Yes |
+| A fork per step | About 3 billion for the snapshot, once, then a few million | A few million | No |
 
 The numbers are for this task. A step that loads nothing costs little in any of the three ways. The difference grows with the size of the load.
 
@@ -127,7 +127,7 @@ A session holds its program's memory from the moment it opens until it ends. Tha
 
 wasiverse sets no limit on how many sessions one process holds. Each one holds its own memory, up to its memory limit, 1 GiB by default. `wasiverse.stats()["sessions_open"]` counts the sessions open now.
 
-A snapshot holds a copy of the session's memory in your process for as long as you keep the `Snapshot`. For this task that is about 66 MiB. Each fork holds its own memory while it is open, and frees it when it closes. `snapshot.save(path)` writes the snapshot to a file, and `Snapshot.load(path)` reads it back in a later process.
+A snapshot holds a copy of the session's memory in your process for as long as you keep the `Snapshot`. For this task that is about 66 MiB. Each fork holds its own memory while it is open, and frees it when it closes. On Linux, the forks of one snapshot share the parts none of them has written, except with `pooling=True`. The shared copy is made with the `Snapshot` and goes with it, as [Planning Memory](production.md#planning-memory) says. `snapshot.save(path)` writes the snapshot to a file, and `Snapshot.load(path)` reads it back in a later process.
 
 ## When a Turn Is Stopped
 

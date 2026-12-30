@@ -50,7 +50,7 @@ PIN_FILES = {
     "libjpeg-turbo-3.2.0.tar.gz": b"libjpeg-turbo pin",
     "libxml2-2.15.4.tar.xz": b"libxml2 pin",
     "libxslt-1.1.45.tar.xz": b"libxslt pin",
-    "lxml-6.1.3.tar.gz": b"lxml pin",
+    "lxml-6.2.1.tar.gz": b"lxml pin",
     "openpyxl-3.1.5-py2.py3-none-any.whl": b"openpyxl pin",
     "et_xmlfile-2.0.0-py3-none-any.whl": b"et-xmlfile pin",
     "xlsxwriter-3.2.9-py3-none-any.whl": b"xlsxwriter pin",
@@ -62,7 +62,7 @@ PIN_FILES = {
     "webencodings-0.6.1-py3-none-any.whl": b"webencodings pin",
     "defusedxml-0.7.1-py2.py3-none-any.whl": b"defusedxml pin",
     "xmltodict-1.0.4-py3-none-any.whl": b"xmltodict pin",
-    "pyyaml-6.0.3.tar.gz": b"pyyaml pin",
+    "pyyaml-6.0.5.tar.gz": b"pyyaml pin",
     "tomli_w-1.2.0-py3-none-any.whl": b"tomli-w pin",
     "jinja2-3.1.6-py3-none-any.whl": b"jinja2 pin",
     "markupsafe-3.0.4.tar.gz": b"markupsafe pin",
@@ -85,7 +85,7 @@ PIN_FILES = {
     "OpenBLAS-0.3.34.tar.gz": b"openblas pin",
     "scikit_learn-1.9.1.tar.gz": b"scikit-learn pin",
     "seaborn-0.13.2.tar.gz": b"seaborn pin",
-    "reportlab-5.0.1-py3-none-any.whl": b"reportlab pin",
+    "reportlab-5.2.0-py3-none-any.whl": b"reportlab pin",
     "statsmodels-0.15.0.tar.gz": b"statsmodels pin",
     "formulaic-1.2.2-py3-none-any.whl": b"formulaic pin",
     "interface_meta-2.0.1-py3-none-any.whl": b"interface-meta pin",
@@ -108,9 +108,9 @@ PIN_FILES = {
     "plotly-7.1.0.tar.gz": b"plotly pin",
     "pytz-2026.6-py2.py3-none-any.whl": b"pytz pin",
     "rich-15.0.0-py3-none-any.whl": b"rich pin",
-    "markdown_it_py-4.3.0-py3-none-any.whl": b"markdown-it-py pin",
+    "markdown_it_py-4.4.0-py3-none-any.whl": b"markdown-it-py pin",
     "mdurl-0.1.2-py3-none-any.whl": b"mdurl pin",
-    "pygments-2.21.0-py3-none-any.whl": b"pygments pin",
+    "pygments-2.21.1-py3-none-any.whl": b"pygments pin",
     "faker-40.54.0-py3-none-any.whl": b"faker pin",
     "folium-0.20.0.tar.gz": b"folium pin",
     "branca-0.8.2.tar.gz": b"branca pin",
@@ -167,7 +167,7 @@ PACKAGES = {
     "libjpeg-turbo": "3.2.0",
     "libxml2": "2.15.4",
     "libxslt": "1.1.45",
-    "lxml": "6.1.3",
+    "lxml": "6.2.1",
     "openpyxl": "3.1.5",
     "et-xmlfile": "2.0.0",
     "xlsxwriter": "3.2.9",
@@ -179,7 +179,7 @@ PACKAGES = {
     "webencodings": "0.6.1",
     "defusedxml": "0.7.1",
     "xmltodict": "1.0.4",
-    "pyyaml": "6.0.3",
+    "pyyaml": "6.0.5",
     "tomli-w": "1.2.0",
     "jinja2": "3.1.6",
     "markupsafe": "3.0.4",
@@ -202,7 +202,7 @@ PACKAGES = {
     "openblas": "0.3.34",
     "scikit-learn": "1.9.1",
     "seaborn": "0.13.2",
-    "reportlab": "5.0.1",
+    "reportlab": "5.2.0",
     "statsmodels": "0.15.0",
     "formulaic": "1.2.2",
     "interface-meta": "2.0.1",
@@ -225,9 +225,9 @@ PACKAGES = {
     "plotly": "7.1.0",
     "pytz": "2026.6",
     "rich": "15.0.0",
-    "markdown-it-py": "4.3.0",
+    "markdown-it-py": "4.4.0",
     "mdurl": "0.1.2",
-    "pygments": "2.21.0",
+    "pygments": "2.21.1",
     "faker": "40.54.0",
     "folium": "0.20.0",
     "branca": "0.8.2",
@@ -985,7 +985,7 @@ def _reportlab_set(work: Path) -> tuple[Path, Path]:
     dl.mkdir()
     wheel = dl / assemble.REPORTLAB_WHEEL
     with zipfile.ZipFile(wheel, "w") as z:
-        z.writestr("reportlab-5.0.1.dist-info/licenses/LICENSE", RL_LICENCE)
+        z.writestr("reportlab-5.2.0.dist-info/licenses/LICENSE", RL_LICENCE)
         z.writestr("reportlab/graphics/barcode/__init__.py", SARNA + b"__all__ = ()\n")
         z.writestr("reportlab/pdfbase/_glyphlist.py", ADOBE + b"_names = {}\n")
         z.writestr("reportlab/graphics/barcode/qrencoder.py", QR + b"\nimport re\n")
@@ -998,7 +998,7 @@ def _reportlab_set(work: Path) -> tuple[Path, Path]:
     parts = assemble.wheel_licences(wheel) + assemble.reportlab_parts(dl)
     (d / "LICENSES" / "reportlab.txt").write_bytes(assemble.notice(parts))
     (d / "MANIFEST").write_text(
-        f"python 3.15.0\npackage reportlab 5.0.1\npin {sha(MIT)} {assemble.MIT_TEXT}\n"
+        f"python 3.15.0\npackage reportlab 5.2.0\npin {sha(MIT)} {assemble.MIT_TEXT}\n"
     )
     return d, wheel
 
@@ -1017,7 +1017,7 @@ def test_reportlab_notice_carries_its_third_party_parts(work) -> None:
 
     assemble = _assemble()
     notice.write_bytes(assemble.notice(assemble.wheel_licences(wheel)))
-    head = "reportlab-5.0.1-py3-none-any.whl: reportlab/"
+    head = "reportlab-5.2.0-py3-none-any.whl: reportlab/"
     files = (
         "graphics/barcode/__init__.py",
         "pdfbase/_glyphlist.py",

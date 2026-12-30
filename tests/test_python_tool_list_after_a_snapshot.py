@@ -48,12 +48,12 @@ def started(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[types.ModuleType,
     door.call = first.call  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "_host", door)
     monkeypatch.syspath_prepend(str(GUEST))
-    for name in ("host", "host.tools"):
+    for name in ("host", "host._calls", "host.tools"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     tools = importlib.import_module("host.tools")
     assert tools.__all__ == ["ping", "fetch"] and first.lists == 1
     yield tools, door
-    for name in ("host", "host.tools"):
+    for name in ("host", "host._calls", "host.tools"):
         sys.modules.pop(name, None)
 
 

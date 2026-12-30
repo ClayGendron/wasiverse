@@ -10,7 +10,6 @@ tests/test_lib_utils.py::ImporterTestCase::test7
 tests/test_lib_utils.py::ImporterTestCase::test8
 tests/test_lib_utils.py::ImporterTestCase::test9
 tests/test_lib_utils.py::ImporterTestCase::testRecursiveImportErrors
-tests/test_paragraphs.py::ParagraphTestCase::test0
 tests/test_pdfgen_callback.py::CallBackTestCase::test0
 tests/test_platypus_images.py::PlatypusImagesTestCase::test0
 tests/test_platypus_tables.py::TablesTestCase::test1

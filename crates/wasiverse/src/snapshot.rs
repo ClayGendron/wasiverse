@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use wasiverse_core::snapshot_memory::SnapshotMemory;
 
 use crate::error::Error;
 
@@ -98,8 +99,8 @@ impl Snapshot {
         self.engine.image()
     }
 
-    /// The memory itself, for a start to read with no copy of its own.
-    pub(crate) fn shared_memory(&self) -> Arc<Vec<u8>> {
+    /// The memory itself, for a start to use with no copy of its own.
+    pub(crate) fn shared_memory(&self) -> Arc<SnapshotMemory> {
         self.engine.shared_image()
     }
 

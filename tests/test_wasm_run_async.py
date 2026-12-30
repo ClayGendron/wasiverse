@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import Mount, _drive, _run, _wasm_run
+from wasiverse import Mount, _run, _wasm_run
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
 from tests._stored_modules import (
@@ -196,6 +196,37 @@ def test_cancelling_a_running_guest_leaves_nothing_behind() -> None:
     assert stats["tool_threads_running"] == 0
 
 
+def test_a_call_that_asks_for_nothing_crosses_to_a_thread_once() -> None:
+    """The run starts in its first step, so its start and its step are one piece of work. Under
+    load it then waits once for a thread, and holds no memory as it does."""
+    pool = CountingExecutor()
+
+    async def main() -> wasiverse.Completed:
+        return await wasiverse.run_wasm_async(spin_module(), executor=pool, max_fuel=1_000)
+
+    try:
+        assert asyncio.run(main()).stopped == "out of fuel"
+    finally:
+        pool.shutdown(wait=True)
+    assert len(pool.futures) == 1
+
+
+class RecordedRun:
+    """A run that keeps what each of its steps gave."""
+
+    def __init__(self, run: Any, steps: list[dict[str, Any]]) -> None:
+        self._run = run
+        self._steps = steps
+
+    def step(self, *args: Any) -> dict[str, Any]:
+        event: dict[str, Any] = self._run.step(*args)
+        self._steps.append(event)
+        return event
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._run, name)
+
+
 @pytest.mark.parametrize("compiles", [True, False], ids=["compile-succeeds", "compile-fails"])
 def test_a_cancel_during_the_compile_waits_for_it_and_starts_nothing(
     monkeypatch: pytest.MonkeyPatch, compiles: bool
@@ -203,21 +234,14 @@ def test_a_cancel_during_the_compile_waits_for_it_and_starts_nothing(
     entered = threading.Event()
     release = threading.Event()
     real_start = _wasm_run._start_wasm
+    steps: list[dict[str, Any]] = []
 
     def held_start(*args: Any, **kwargs: Any) -> Any:
         entered.set()
         release.wait(60.0)
-        return real_start(*args, **kwargs)
+        return RecordedRun(real_start(*args, **kwargs), steps)
 
     monkeypatch.setattr(_wasm_run, "_start_wasm", held_start)
-    starts: list[int] = []
-    real_drive = _drive.drive_async
-
-    async def counted_drive(*args: Any, **kwargs: Any) -> Any:
-        starts.append(1)
-        return await real_drive(*args, **kwargs)
-
-    monkeypatch.setattr(_drive, "drive_async", counted_drive)
     # A module importing a function the sandbox does not offer fails its compile.
     wasm = with_nonce(spin_module()) if compiles else with_nonce(_bad_import_module())
     pool = CountingExecutor()
@@ -239,7 +263,9 @@ def test_a_cancel_during_the_compile_waits_for_it_and_starts_nothing(
     finally:
         release.set()
         pool.shutdown(wait=True)
-    assert starts == []
+    # The program would use up its little fuel at once, so none of it ran.
+    stops = [step["output"]["stopped"] for step in steps]
+    assert stops == (["cancelled"] if compiles else [])
 
 
 def _bad_import_module() -> bytes:

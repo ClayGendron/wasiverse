@@ -162,10 +162,10 @@ impl SessionEnd {
 #[non_exhaustive]
 pub enum ShutdownOutcome {
     /// `finished`: the shutdown returned, or ended with the program's own exit. The writes of
-    /// the files left open were handed over.
+    /// the files left open were handed over to their mounts.
     Finished,
-    /// `stopped`: the shutdown trapped or ran past its time or its fuel. The writes of the files
-    /// left open were thrown away.
+    /// `stopped`: the shutdown trapped, ran past its time or its fuel, or was cut short by a
+    /// cancel or a mount's panic. The writes of each file still open then were thrown away.
     Stopped,
     /// `skipped`: the shutdown did not run. The session was given no time for it, the program
     /// has none or refused it, or the session ended at a limit, a stop, or a failed snapshot.

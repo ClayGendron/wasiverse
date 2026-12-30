@@ -3,3 +3,6 @@ test_six.py::test_move_items_urllib_request[HTTPSHandler]
 
 [six-smoke/no-processes]
 test_six.py::test_getoutput
+
+[six-smoke/held-modules]
+test_six.py::test_lazy

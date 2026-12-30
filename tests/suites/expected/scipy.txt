@@ -49,7 +49,7 @@ scipy/io/tests/test_wavfile.py::test_rifx
 scipy/io/tests/test_wavfile.py::test_streams
 
 [scipy-io-harwell_boeing-to-io/enotsup-io-file-left-open-at-setup]
-scipy/io/tests/test_idl.py::TestIdict::test_idict
+scipy/io/tests/test_fortran.py::test_fortran_eof_multidimensional
 
 [scipy-io-harwell_boeing-to-io/enotsup-io-no-warning]
 scipy/io/tests/test_wavfile.py::test_read_early_eof_with_data

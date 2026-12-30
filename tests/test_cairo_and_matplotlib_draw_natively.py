@@ -1,7 +1,7 @@
 """Drawing in the `python` program: cairocffi draws through the cairo built into the program, its
 text in Matplotlib's DejaVu fonts, and fails by name where the sandbox cannot follow; Matplotlib
 finds its own data, its C++ errors reach Python as native's, and its solvers and contours run on
-one thread.
+one thread; Pillow goes on after a broken JPEG and after a division that overflows.
 """
 
 from __future__ import annotations
@@ -289,8 +289,8 @@ print(matplotlib.rcParams["backend"], matplotlib.matplotlib_fname())
 
 
 def test_matplotlib_finds_its_data(artifacts_ready: Path) -> None:
-    """With the writable folder Matplotlib needs, it finds its data beside its package: its 40
-    bundled fonts and the `matplotlibrc` that sets the Agg backend."""
+    """Matplotlib finds its data beside its package: its 40 bundled fonts and the
+    `matplotlibrc` that sets the Agg backend."""
     data = "/usr/local/lib/python315.zip/matplotlib/mpl-data"
     assert printed(python(DATA, root=True)) == f"{data}\n40\nAgg {data}/matplotlibrc\n"
 
@@ -348,3 +348,123 @@ def test_a_broken_jpeg_raises_and_the_next_decodes(artifacts_ready: Path, tmp_pa
         "jpg True\n"
         "savefig JPEG RGB (200, 150)\n"
     )
+
+
+# The lowest 32-bit integer over -1 does not fit in 32 bits, and WebAssembly traps on the
+# instruction that divides them, which ends the run. The second pixel is ordinary arithmetic.
+IMAGE_MATH = """
+from PIL import Image, ImageMath
+low = Image.new("I", (2, 1), -(2**31))
+low.putpixel((1, 0), 7)
+divisor = Image.new("I", (2, 1), -1)
+divisor.putpixel((1, 0), 2)
+for name, compute in {
+    "divide": lambda args: args["a"] / args["b"],
+    "modulo": lambda args: args["a"] % args["b"],
+    "divide by a number": lambda args: args["a"] / -1,
+    "modulo a number": lambda args: args["a"] % -1,
+}.items():
+    out = ImageMath.lambda_eval(compute, a=low, b=divisor)
+    print(name, out.mode, out.getpixel((0, 0)), out.getpixel((1, 0)))
+"""
+
+
+def test_an_image_division_that_overflows_does_not_end_the_run(artifacts_ready: Path) -> None:
+    """ImageMath divides the lowest 32-bit integer by -1, and takes its remainder, in a run that
+    goes on. The quotient stays the lowest integer, and the remainder is 0."""
+    assert printed(python(IMAGE_MATH)) == (
+        "divide I -2147483648 3\n"
+        "modulo I 0 1\n"
+        "divide by a number I -2147483648 -7\n"
+        "modulo a number I 0 0\n"
+    )
+
+
+CHART = """
+import matplotlib, matplotlib.pyplot as plt, os
+plt.bar(["east", "west"], [165, 80])
+plt.show()
+print(matplotlib.rcParams["font.size"], os.path.exists(matplotlib.get_cachedir()))
+"""
+
+
+def test_matplotlib_draws_in_a_run_with_no_folder_to_write(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A default run grants no folder. Matplotlib starts there all the same, says nothing, and
+    draws. Settings in a folder that only reads are used, and a folder that can be written keeps
+    the list of fonts for the next start."""
+
+    def drawn(**options: object) -> list[str]:
+        done = wasiverse.run("python", ["-c", CHART], results=True, figures=True, **options)
+        assert (done.exit_code, done.stderr) == (0, b""), done.stderr.decode(errors="replace")
+        images = [d.data["image/png"] for d in done.displays]
+        assert len(images) == 1 and images[0].startswith(b"\x89PNG"), done.displays
+        return done.stdout.decode().split()
+
+    assert drawn() == ["10.0", "False"]
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    (settings / "matplotlibrc").write_text("font.size: 14.0\n", encoding="utf-8")
+    read = wasiverse.Grant(str(settings), "/mpl")
+    assert drawn(grants=[read], env={"MPLCONFIGDIR": "/mpl"}) == ["14.0", "True"]
+    assert [p.name for p in settings.iterdir()] == ["matplotlibrc"]
+    written = wasiverse.Grant(str(settings), "/mpl", writable=True)
+    assert drawn(grants=[written], env={"MPLCONFIGDIR": "/mpl"}) == ["14.0", "True"]
+    assert any(p.name.startswith("fontlist-") for p in settings.iterdir())
+
+
+FONT_READS = """
+import io
+read, was = {}, io.open
+
+class Counted:
+    def __init__(self, *args):
+        self.file = was(*args)
+        self.name = self.file.name
+    def read(self, size):
+        data = self.file.read(size)
+        reads = read.setdefault(self.name.rsplit("/", 1)[1], [])
+        reads.append(len(data) == self.file.seek(0, 2) or size)
+        return data
+    def seek(self, at):
+        self.file.seek(at)
+    def close(self):
+        self.file.close()
+
+import matplotlib.pyplot as plt
+io.open = Counted
+fig, ax = plt.subplots()
+ax.set_title("A title")
+fig.savefig(io.BytesIO(), format="png")
+print(read["DejaVuSans.ttf"], read["LastResortHE-Regular.ttf"])
+"""
+
+
+def test_matplotlib_reads_a_font_file_once(artifacts_ready: Path) -> None:
+    """A font of the usual size is read whole, once, and not in the thousands of small pieces a
+    drawing asks for."""
+    assert printed(python(FONT_READS, env=MPL_ENV)) == "[True] [True]\n"
+
+
+DAMAGED_FONT = """
+import io
+from matplotlib import font_manager, ft2font
+whole = font_manager.findfont("DejaVu Sans")
+data = bytearray(open(whole, "rb").read())
+entry = data.index(b"glyf")
+data[entry + 12:entry + 16] = (2 * len(data)).to_bytes(4, "big")
+open("/damaged.ttf", "wb").write(data)
+def size(source):
+    font = ft2font.FT2Font(source)
+    font.set_text("The quick brown fox")
+    return font.get_width_height()
+sizes = [size(source) for source in (whole, "/damaged.ttf", io.BytesIO(data))]
+print(sizes[0] == sizes[1] == sizes[2], sizes)
+"""
+
+
+def test_a_font_with_a_table_too_long_for_its_file_draws_its_text(artifacts_ready: Path) -> None:
+    """Matplotlib draws such a font, since its glyphs are there, and so does the font's one read."""
+    got = printed(python(DAMAGED_FONT, root=True, env=MPL_ENV))
+    assert got.startswith("True "), got

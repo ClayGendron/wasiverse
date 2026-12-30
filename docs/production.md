@@ -67,6 +67,8 @@ A copy is used only when it keeps what the check asks. The folder must have mode
 
 The first start that uses a copied file reads it whole to check it. For Python's 334 MB file that took about 0.2 seconds of processor time. The record is then written again, and later starts read nothing. From then on the copy is used as a file wasiverse wrote, by every caller of that folder, with or without the setting. In a folder the service cannot write, the record stays as it was, so every start reads the file again, and a caller without the setting does not use it.
 
+Changing the owner or the mode of a cache file wasiverse wrote has the next start read the file whole once, in the same time, and then write its record again. It needs no setting. A start that may not write the folder leaves the record as it was, so every such start reads the file. After a `chown` or a `chmod` of a cache others only read, run each program once as a user who may write it.
+
 No grant may reach either folder with write access. A writable grant over the store or the cache raises `ValueError` before the program starts. Keep the folders you grant apart from both.
 
 ### Check at Start
@@ -128,8 +130,8 @@ for name, done in [("from the snapshot", warm), ("from nothing", cold)]:
 ```
 
 ```text
-from the snapshot     7.8 million instructions north
-from nothing      4,767.2 million instructions north
+from the snapshot     7.5 million instructions north
+from nothing      2,988.1 million instructions north
 ```
 
 Both runs print the same answer. The one from the snapshot skipped the setup, and did a small fraction of the work. Fuel is the count of instructions a program ran. It does not depend on how fast the machine is. That makes it a fair way to compare the two.
@@ -144,18 +146,21 @@ Node and Bun and Rust make, save, and load a snapshot as [Node and Bun](node.md#
 
 `import wasiverse` starts nothing. The engine, the part that runs programs, starts at the first call that needs it, and it belongs to the process that started it.
 
-A server that starts worker processes by forking must make its first wasiverse call in each worker, after the fork. A worker forked from a parent that already ran a program cannot run one. Its call raises `RuntimeError`, whose message names the fork and says to make the first call after it or to start the worker with the spawn method.
+A server that starts worker processes by forking must make its first wasiverse call in each worker, after the fork. A worker forked from a parent that already ran a program cannot run one. Its call raises `RuntimeError`, whose message names the fork and says to make the first call after it or to start the worker with the spawn method. `Snapshot.load` runs no program, so a server may load a saved snapshot before the fork, and every worker can start from it.
 
-After its first call that runs a program, a process has threads of wasiverse's own. One keeps time for the limits, and it lives as long as the process. A call that makes a private root may start one more, which removes roots that killed processes left behind, and ends when it is done. Python 3.12 and later warns at `os.fork()` in a process with more than one thread, so a fork after a wasiverse call gives a `DeprecationWarning`. Under `-W error` the warning is an error. The spawn method, or a fork before the first call, avoids both.
+After its first call that runs a program, a process has threads of wasiverse's own. One keeps time for the limits, and it lives as long as the process. In Python, a blocking call on the main thread starts one more, which waits for Ctrl-C and stays for the next such call. A call that makes a private root may start one more, which removes roots that killed processes left behind, and ends when it is done. Python 3.12 and later warns at `os.fork()` in a process with more than one thread, so a fork after a wasiverse call gives a `DeprecationWarning`. Under `-W error` the warning is an error. The spawn method, or a fork before the first call, avoids both.
 
 ## Keep Starts Short
 
-A small program can finish in less time than it takes to start. Four habits keep the start short. The times here were measured in Python on an M1 Pro Mac.
+A small program can finish in less time than it takes to start. These habits keep the start short. The times here were measured in Python on a Linux server with four processors.
 
-- **Keep one process.** The first run of a program in a process loads it and reads its files whole to check them. For Python that took 0.7 seconds. On Linux and macOS, a later run only checks that the files have not changed. A run of `print(1)` then took about 10 milliseconds in Python, 6 in JavaScript, and 1 in Perl. On Windows, every run reads the files whole.
-- **Run each program once before the first request.** The first request then does not pay for that. `wasiverse.run("python", ["-c", "pass"])` is enough for plain runs. A session, and a run from a snapshot, load another file of Python's, so where your requests use one of those, do that once instead.
-- **Put the imports your requests use in a snapshot.** A run that imports pandas took 1.3 seconds from nothing and 10 milliseconds from a snapshot. Each run copies the snapshot's memory, so leave out the packages no request needs.
-- **Open a session ahead.** A turn in an open session took less than a millisecond. Where requests must share nothing, give each a session of its own, close it after, and open the next one before it is needed.
+- **Keep one process.** The first run of a program in a process loads it and reads its files whole to check them. For Python that took about 165 milliseconds. On Linux, macOS, and any other Unix, a later run only checks that the files have not changed. A run of `print(1)` then took about 1 millisecond in Python, 0.5 in JavaScript, and 0.8 in Perl. On Windows, every run reads the files whole.
+- **Warm each process with requests like your own.** The first user's request then does not pay for the load. On Linux, the first runs of a program also show wasiverse which parts of the memory your requests write, and later starts have those parts ready. Ten of your own requests, one after another, are enough. Warm what you use, since a run, a session, and a run from a snapshot each start in a way of their own.
+- **Put the imports your requests use in a snapshot.** A run that imports pandas and answers one question took 600 milliseconds from nothing and 7 from a snapshot. On Linux, the runs from one snapshot share its memory, and each copies only the parts it writes. On macOS and Windows each run copies all of it, so leave out the packages no request needs.
+- **Do the first of everything before the snapshot.** Many packages do work at their first use and not at their import. Draw one small figure, read one small file, or answer one sample request in the code the snapshot runs, and no request pays for that again.
+- **Ask for a private root only where a program writes.** `root=True` makes a folder for each run and removes it after, which took about 0.6 milliseconds. A program that only reads its input and prints needs none.
+- **Open a session ahead.** A small turn in an open session took 0.1 milliseconds. Where requests must share nothing, give each a session of its own, close it after, and open the next one before it is needed.
+- **Use a pool for many small runs.** `pooling=True` keeps 16 blocks of memory ready, and a run from nothing starts faster in one, most of all with several threads at work. A run or a session from a snapshot starts faster without a pool. A process can hold a `Wasiverse` of each kind.
 
 ## Limits for Untrusted Code
 
@@ -218,7 +223,7 @@ print(log_line(runaway))
 ```
 
 ```text
-exit 0      fuel=7.7 million instructions out=6B err=0B cut=- tools=0/0
+exit 0      fuel=7.5 million instructions out=6B err=0B cut=- tools=0/0
 out of fuel fuel=10,000.0 million instructions out=0B err=0B cut=- tools=0/0
 ```
 
@@ -226,11 +231,17 @@ out of fuel fuel=10,000.0 million instructions out=0B err=0B cut=- tools=0/0
 
 One process can run many programs at the same time, on threads. How many depends on the kind of call.
 
-- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`.
-- **A session.** A session makes its memory when it opens, and takes no slot. There is no fixed number of sessions. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
-- **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. Pass `executor=` with a pool of your own to change the number.
+- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. Between runs, the slots keep at most about 145 MiB of what earlier runs used. A seventeenth run at the same moment raises `PoolExhausted`.
+- **A session.** A session makes its memory when it opens, and there is no fixed number of sessions. With `pooling=True`, a session takes one of the 16 slots for as long as it is open, and an opening past them raises `PoolExhausted`. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
+- **An async call.** `run_async` and a session's `run_async` run their programs in places, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free place, and holds none of its program's memory until it has one. A program that sleeps holds no place while it does. One that has computed for 20 milliseconds in one go leaves its place to the next call and goes on beside it, so a few long programs do not hold up the short ones. A call starts only while fewer than twice as many programs as places are at work. One under way waits for a place alone, so it never waits for a long program to end. `timeout_s` does not count the wait before the start, of a run or of a session's turn. `asyncio.timeout` around the call bounds both, since a cancelled call ends at once where it waits. Pass `executor=` with a pool of your own to change the number.
 
-Put a limit of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the limit at 16 or fewer.
+A program computes on one processor at a time. More runs at once than processors do not finish more work in a second. They make each run slower, and hold more memory. Where your own threads call `run`, start with a limit of twice the processors, and measure. An async call waits for a place by itself, so there a limit of yours bounds memory and not computing. A program that sleeps or waits for a tool holds its memory and no place, so a limit as low as the processors would leave them idle. Let as many begin as your memory allows. With four processors, small Python runs reached 2,100 a second from four threads, and 3,300 with `pooling=True`.
+
+In an `asyncio` server, `open_session`, a session's `close` and `snapshot`, and `make_snapshot` hold the event loop while they work. Call them with `asyncio.to_thread`. In Node, `openSession`, `close`, `session.snapshot()`, and `makeSnapshot` hold JavaScript's thread in the same way. Opening and closing take about a millisecond each. A close runs the program's own shutdown, and `shutdown_timeout_s=0` leaves that out for a session whose exit handlers and open files do not matter. Making a snapshot takes as long as its code does, so do it at deploy.
+
+Give a program its files in a granted folder or a `MemorySource` where you can. wasiverse serves those itself. A mount your own code serves calls that code each time the program opens, looks up, or lists a file. In Python each such call needs the interpreter's lock, and in Node JavaScript's thread, so runs side by side wait for each other there. The reads of a file on a mount served by path are not such calls, since the open takes the whole file. One long file costs little, and hundreds of short ones cost more.
+
+Put a limit of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the limit at 16 or fewer. An open session holds its slot between its turns too, so there the limit must count open sessions and not calls.
 
 ```python
 import asyncio
@@ -260,13 +271,17 @@ asyncio.run(main())
 20 answers, the last 361
 ```
 
-[Node and Bun](node.md#many-calls-at-once) and [Rust](rust.md#many-calls-at-once) put the same limit in front of their calls. Node's `runAsync` has a pool of at most 16 workers and a queue of 256 waits, past which a call fails. Rust is blocking, as [Install](rust.md#install) says.
+[Node and Bun](node.md#many-calls-at-once) and [Rust](rust.md#many-calls-at-once) put the same limit in front of their calls. Node's `runAsync` has at most 16 places and a queue of 256 calls yet to start, past which a call fails. Rust is blocking, as [Install](rust.md#install) says.
 
 ### Planning Memory
 
 The memory limit is a limit, not a cost. A program's memory grows only as it asks for more. Plan for the worst case anyway, because a model's code can ask for all of it. Eight runs at once with the default limit of 1 GiB can hold 8 GiB. With a limit of 256 MiB, they hold at most 2 GiB. Add each open session's memory, and the process's own, which holds each program's machine code once.
 
-Measure what a request really uses before you set the limit. Each result carries `peak_memory_bytes`, or `peakMemoryBytes` in Node, the most memory the program held. The command's `--json` prints it too.
+A `Snapshot` holds its memory in your process until you let go of it, about 45 MiB for one of plain Python. On Linux, a snapshot of 1 MiB or more is held as one open file, which is in memory and on no disk, and every start from it shares that one copy. A process holds at most 64 snapshots so at once. A start from any other copies its memory, as every start does on macOS, on Windows, and with `pooling=True`. So does every start where a process may not write a file as long as the snapshot, or where Linux is set to refuse more memory than it has (`vm.overcommit_memory` is 2).
+
+A session holds open files of your process too, one for each session, one for each folder it is granted, and two for a private root. The system's limit on open files, `ulimit -n`, is often 1,024, so raise it where a process keeps hundreds of sessions. A call that finds none free raises an `OSError`, and a download raises `DownloadFailed`.
+
+Measure what a request really uses before you set the limit. Each result carries `peak_memory_bytes`, or `peakMemoryBytes` in Node, the most memory the program held. The command's `--json` prints it too. On Linux, it counts the memory a program shares with the others from its snapshot, and so does the process's resident memory for each of them. The proportional size, `Pss` in `/proc/self/smaps_rollup`, counts shared memory once.
 
 ```sh
 # the most memory a pandas request holds
@@ -308,7 +323,7 @@ wasiverse holds a program to the grants and limits you give it. Choosing them is
 - **Grant the smallest folders you can, read-only.** Make a grant writable only when the program must write, and point it at a folder made for that run.
 - **Check what a granted folder holds.** A hard link in a granted folder serves its file wherever that file lives, and a writable grant can change it.
 - **Treat what a program leaves behind as untrusted.** A file or a symbolic link it wrote in a writable folder is the model's work. Read it as you read the model's code. Open its files with a call that does not follow symbolic links.
-- **Limit the disk a writable grant can fill.** wasiverse counts file calls, not bytes written. Put a writable grant on a volume with a quota, or check its size after each run.
+- **Limit the disk a writable grant can fill.** wasiverse counts file calls, not bytes written. Put a writable grant on a volume with a quota, or check its size after each run. A private root is in the temporary folder, so point `TMPDIR` at such a volume too.
 - **Keep each tool's rights small.** A tool runs in your application with your application's rights. Give it only what its job needs, check what each argument means, and put your policy in a gate.
 - **Give each tool a timeout, and write it so that it can stop on its own.** wasiverse cannot stop it for you.
 - **Read what comes out before it acts on anything.** A program's output, its files, and a tool's answer are text a model or a person will read. A tool's answer can carry text from outside, and a model may follow instructions in it.

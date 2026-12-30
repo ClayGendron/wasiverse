@@ -216,6 +216,69 @@ def test_a_run_given_the_temporary_folder_cannot_reach_another_runs_private_root
     assert not [p for p in tmp_path.iterdir() if p.name.startswith("wasiverse-root-")]
 
 
+# A child whose temporary folder is inside a folder it grants read-only: a session there holds a
+# private root, and a second run that knows the root's name looks for it every way it can.
+ROOTS_BELOW_A_READ_ONLY_GRANT = r"""
+import json, os, tempfile
+import wasiverse
+from wasiverse import Grant
+temp = tempfile.gettempdir()
+above = os.path.dirname(temp)
+session = wasiverse.open_session("python", root=True)
+session.run("open('/secret.txt', 'w').write('the session alone')")
+name, = [n for n in os.listdir(temp) if n.startswith("wasiverse-root-")]
+os.symlink(os.path.join("..", "temp", name), os.path.join(above, "work", "made-here"))
+look = '''
+import os, sys
+name = sys.argv[1]
+os.symlink("../temp/" + name, "/w/l")
+ways = {
+    "path": "/t/temp/" + name + "/root/secret.txt",
+    "case": "/t/temp/" + name.upper() + "/root/secret.txt",
+    "folder": "/t/temp/" + name,
+    "lock": "/t/temp/" + name + "/lock",
+    "climb": "/t/temp/" + name + "/root/../root/secret.txt",
+    "a link the program made": "/t/work/l/root/secret.txt",
+    "a link on the host": "/t/work/made-here/root/secret.txt",
+    "a link to the folder": "/t/work/made-here",
+}
+seen = {}
+for way, path in ways.items():
+    for how in (os.stat, os.listdir, lambda p: open(p).read()):
+        try:
+            found = str(how(path))
+        except FileNotFoundError:
+            continue
+        seen.setdefault(way, []).append(found)
+listed = sorted(os.listdir("/t/temp"))
+walked = [n for _, dirs, _ in os.walk("/t") for n in dirs if n.startswith("wasiverse-root-")]
+print(repr((seen, listed, walked, open("/t/temp/kept.txt").read(), os.listdir("/tmp"))))
+'''
+done = wasiverse.run(
+    "python", ["-c", look, name], root=True,
+    grants=[Grant(above, "/t"), Grant(os.path.join(above, "work"), "/w", writable=True)],
+)
+session.close()
+print(json.dumps([done.exit_code, done.stdout.decode().strip(), done.stderr.decode()]))
+"""
+
+
+def test_a_read_only_grant_above_the_temporary_folder_hides_the_private_roots_there(
+    tmp_path: Path,
+) -> None:
+    """A read-only grant of a folder that holds the temporary folder shows all of it but the
+    private roots there, by any path and through any link, the run's own root among them."""
+    for folder in ("temp", "work"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "temp" / "kept.txt").write_text("kept", encoding="utf-8")
+    out = run_child(
+        ROOTS_BELOW_A_READ_ONLY_GRANT, env={"TMPDIR": str(tmp_path / "temp")}, timeout=120
+    )
+    assert out.returncode == 0, out.stderr[-1500:]
+    code, stdout, stderr = json.loads(out.stdout.strip().splitlines()[-1])
+    assert (code, stdout) == (0, repr(({}, ["kept.txt"], [], "kept", []))), stderr
+
+
 NO_GRANT = r"""
 import wasiverse
 done = wasiverse.run("python", ["-c", "print(1)"])

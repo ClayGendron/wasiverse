@@ -18,6 +18,7 @@ mod ending;
 pub mod epoch;
 pub mod error;
 pub mod expiry;
+mod first_writes;
 pub mod grants;
 pub mod imports;
 pub mod limiter;
@@ -25,6 +26,7 @@ pub mod platform;
 pub mod process;
 pub mod session;
 pub mod snapshot;
+pub mod snapshot_memory;
 pub mod step;
 // The front door's check of a file before a compile. Public for the front door alone.
 #[doc(hidden)]
@@ -35,13 +37,15 @@ use crate::config::{PoolConfig, RunConfig, SessionConfig};
 use crate::door::register_host_door;
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::CoreError;
+use crate::first_writes::{KnownStart, Writes};
 use crate::imports::{validate_imports, wasm_has_start_section};
 use crate::process::process;
 use crate::session::{SessionMachine, prepare_snapshot};
 use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{HostReply, HostRequest, RunOutput, StepMachine, StoreState, drive_sync};
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse_wasi_p1::register_wasi_p1;
 use wasmtime::{Config, Engine, InstancePre, Linker, Module};
@@ -49,8 +53,9 @@ use wasmtime::{Config, Engine, InstancePre, Linker, Module};
 #[cfg(feature = "pooling")]
 use wasmtime::{Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
 
-/// Maximum number of verified start-section-free modules remembered per `SandboxEngine`.
-const MAX_TRACKED_START_FREE_MODULES: usize = 64;
+/// The most modules a `SandboxEngine` remembers. One of the caller's own is remembered only while
+/// its module is kept, so this is met only by more programs than any catalog has.
+const MOST_KNOWN_MODULES: usize = 8192;
 
 /// Shared sandbox engine wrapping one trimmed Wasmtime `Engine`, its `EpochTicker` registration,
 /// one shared `Linker` (all 46 WASI preview1 functions + universal Host Door), a guarded
@@ -63,7 +68,109 @@ pub struct SandboxEngine {
     pool_config: PoolConfig,
     module_cache: ModuleCache,
     arbitrary_cache: ArbitraryWasmCache,
-    start_free_modules: Mutex<VecDeque<Module>>,
+    /// Taken alone, or by the cache of the caller's own files while it holds itself.
+    known_modules: Arc<Mutex<KnownModules>>,
+}
+
+/// A module linked and ready to start, and whether it is proven to have no `start` section. The
+/// instance of one so proven costs its program no fuel, so the proof goes with it, and what a
+/// program uses does not depend on what the engine still remembers.
+pub struct Prelinked {
+    pre: InstancePre<StoreState>,
+    is_start_free: bool,
+}
+
+/// What the engine remembers of the module, if anything, says whether it has a `start` section.
+impl From<InstancePre<StoreState>> for Prelinked {
+    fn from(pre: InstancePre<StoreState>) -> Self {
+        Self {
+            pre,
+            is_start_free: false,
+        }
+    }
+}
+
+/// A module that was loaded: whether it is proven to have no `start` section, and what its
+/// starts write first.
+struct KnownModule {
+    module: Module,
+    /// A number no other module has, or had, in this process.
+    number: u64,
+    is_start_free: bool,
+    writes: Writes,
+    used: u64,
+}
+
+/// The error of the granted folder `path` that failed at `step` of its opening. A process with as
+/// many files open as it may is no fault of the grant's, and passes once some are closed.
+fn unopened_grant(step: &str, path: &Path, e: &wasi_p1::FsError) -> CoreError {
+    let failed = format!("failed {step} host grant '{}'", path.display());
+    match e.errno {
+        wasi_p1::Errno::Mfile | wasi_p1::Errno::Nfile => {
+            CoreError::Io(platform::out_of_files(failed))
+        }
+        _ => CoreError::InvalidGrant(format!("{failed}: {e}")),
+    }
+}
+
+/// The modules that were loaded, by the address of their code, which is a module's own for as
+/// long as it is held here.
+#[derive(Default)]
+struct KnownModules {
+    by_address: HashMap<usize, KnownModule>,
+    uses: u64,
+}
+
+impl KnownModules {
+    fn address(module: &Module) -> usize {
+        module.image_range().start as usize
+    }
+
+    fn record(&mut self, module: &Module, is_start_free: bool) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        self.uses += 1;
+        let used = self.uses;
+        if let Some(known) = self.by_address.get_mut(&Self::address(module)) {
+            known.is_start_free |= is_start_free;
+            known.used = used;
+            return;
+        }
+        if self.by_address.len() >= MOST_KNOWN_MODULES {
+            let oldest = self.by_address.iter().min_by_key(|(_, known)| known.used);
+            if let Some(oldest) = oldest.map(|(address, _)| *address) {
+                self.by_address.remove(&oldest);
+            }
+        }
+        self.by_address.insert(
+            Self::address(module),
+            KnownModule {
+                module: module.clone(),
+                number: NEXT.fetch_add(1, Ordering::Relaxed),
+                is_start_free,
+                writes: Writes::default(),
+                used,
+            },
+        );
+    }
+
+    fn start_of(&mut self, module: &Module) -> Option<KnownStart> {
+        self.uses += 1;
+        let known = self.by_address.get_mut(&Self::address(module))?;
+        known.used = self.uses;
+        Module::same(&known.module, module).then(|| KnownStart {
+            is_start_free: known.is_start_free,
+            starts_as: known.is_start_free.then_some(known.number),
+            writes: Some(known.writes.clone()),
+        })
+    }
+
+    fn forget(&mut self, module: &Module) {
+        let address = Self::address(module);
+        if (self.by_address.get(&address)).is_some_and(|known| Module::same(&known.module, module))
+        {
+            self.by_address.remove(&address);
+        }
+    }
 }
 
 impl SandboxEngine {
@@ -94,12 +201,7 @@ impl SandboxEngine {
             )));
         }
 
-        let cfg = build_wasmtime_config(&pool_config, None)?;
-
-        let engine =
-            Arc::new(Engine::new(&cfg).map_err(|e| {
-                CoreError::EngineConfig(format!("Wasmtime Engine::new failed: {e:#}"))
-            })?);
+        let engine = Arc::new(new_engine(&pool_config)?);
         process().record_trap_handlers();
         let ticker_reg = Arc::new(ticker.register(Arc::clone(&engine)));
 
@@ -111,7 +213,9 @@ impl SandboxEngine {
 
         let module_cache =
             ModuleCache::new(&engine, pool_config.cpu_profile.clone(), cache_config)?;
-        let arbitrary_cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+        let known_modules = Arc::default();
+        let arbitrary_cache =
+            ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES, Arc::clone(&known_modules));
 
         Ok(Self {
             engine,
@@ -121,30 +225,28 @@ impl SandboxEngine {
             pool_config,
             module_cache,
             arbitrary_cache,
-            start_free_modules: Mutex::new(VecDeque::new()),
+            known_modules,
         })
     }
 
-    fn record_start_status(&self, module: &Module, has_start: bool) {
-        if has_start {
-            return;
-        }
-        if let Ok(mut guard) = self.start_free_modules.lock() {
-            if guard.iter().any(|existing| Module::same(existing, module)) {
-                return;
-            }
-            if guard.len() >= MAX_TRACKED_START_FREE_MODULES {
-                guard.pop_front();
-            }
-            guard.push_back(module.clone());
+    /// Remember `module`. `has_start` is false only when it is proven to have no `start` section.
+    fn record_module(&self, module: &Module, has_start: bool) {
+        if let Ok(mut known) = self.known_modules.lock() {
+            known.record(module, !has_start);
         }
     }
 
-    fn is_module_start_free(&self, module: &Module) -> bool {
-        self.start_free_modules
+    /// What is known of a module as it starts. One that is neither proven nor remembered may have
+    /// a `start` section.
+    fn known_start(&self, linked: &Prelinked) -> KnownStart {
+        let mut known = self
+            .known_modules
             .lock()
-            .map(|guard| guard.iter().any(|existing| Module::same(existing, module)))
-            .unwrap_or(false)
+            .ok()
+            .and_then(|mut known| known.start_of(linked.pre.module()))
+            .unwrap_or_default();
+        known.is_start_free |= linked.is_start_free;
+        known
     }
 
     pub fn engine(&self) -> &Arc<Engine> {
@@ -173,21 +275,29 @@ impl SandboxEngine {
         let (module, hash) =
             self.module_cache
                 .load_or_compile_wasm(&self.engine, wasm_bytes, expected_sha256)?;
-        self.record_start_status(&module, wasm_has_start_section(wasm_bytes));
+        self.record_module(&module, wasm_has_start_section(wasm_bytes));
         Ok((module, hash))
     }
 
-    /// Load a module from a `.wasm` file on disk using the guarded cache.
+    /// Load a module from a `.wasm` file on disk using the guarded cache. When the file is about
+    /// to be compiled, and only then, `limits` is asked for the limits to hold it to first, by
+    /// [`wasm_limits::check_wasm_limits`].
     pub fn load_or_compile_wasm_file(
         &self,
         wasm_path: &Path,
         expected_sha256: Option<&str>,
+        limits: impl FnOnce() -> Option<wasm_limits::WasmLimits>,
     ) -> Result<(Module, String), CoreError> {
         process().check_not_forked()?;
         let (module, hash, has_start) = self
             .module_cache
-            .load_or_compile_wasm_file_with_start_info(&self.engine, wasm_path, expected_sha256)?;
-        self.record_start_status(&module, has_start);
+            .load_or_compile_wasm_file_with_start_info(
+                &self.engine,
+                wasm_path,
+                expected_sha256,
+                limits,
+            )?;
+        self.record_module(&module, has_start);
         Ok((module, hash))
     }
 
@@ -207,18 +317,19 @@ impl SandboxEngine {
     /// Start a suspendable `StepMachine` on a pre-linked module.
     pub fn start_step_machine(
         &self,
-        pre: InstancePre<StoreState>,
+        pre: impl Into<Prelinked>,
         config: RunConfig,
     ) -> Result<StepMachine, CoreError> {
         process().check_not_forked()?;
-        let is_start_free = self.is_module_start_free(pre.module());
+        let linked = pre.into();
+        let known = self.known_start(&linked);
         StepMachine::start(
             Arc::clone(&self.engine),
-            pre,
+            linked.pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
-            is_start_free,
+            known,
             config,
         )
     }
@@ -226,7 +337,7 @@ impl SandboxEngine {
     /// Execute a pre-linked module synchronously on the caller's thread.
     pub fn run_sync<F>(
         &self,
-        pre: InstancePre<StoreState>,
+        pre: impl Into<Prelinked>,
         config: RunConfig,
         handler: F,
     ) -> Result<RunOutput, CoreError>
@@ -247,13 +358,15 @@ impl SandboxEngine {
         wasm_bytes: &[u8],
         allow_host_call: bool,
         limits: Option<&wasm_limits::WasmLimits>,
-    ) -> Result<InstancePre<StoreState>, CoreError> {
+    ) -> Result<Prelinked, CoreError> {
         process().check_not_forked()?;
-        let (module, _) = self
+        let own = self
             .arbitrary_cache
             .compile_or_get(&self.engine, wasm_bytes, limits)?;
-        self.record_start_status(&module, wasm_has_start_section(wasm_bytes));
-        self.prepare_module(&module, allow_host_call)
+        Ok(Prelinked {
+            pre: self.prepare_module(&own.module, allow_host_call)?,
+            is_start_free: !own.may_have_start,
+        })
     }
 
     /// Compile and run a WebAssembly file of the caller's own, as
@@ -277,7 +390,7 @@ impl SandboxEngine {
     /// Open a persistent `SessionMachine` on a pre-linked reactor module.
     pub fn open_session<F>(
         &self,
-        pre: InstancePre<StoreState>,
+        pre: impl Into<Prelinked>,
         config: SessionConfig,
         handler: F,
     ) -> Result<SessionMachine, CoreError>
@@ -285,14 +398,15 @@ impl SandboxEngine {
         F: FnMut(u64, HostRequest) -> HostReply,
     {
         process().check_not_forked()?;
-        let is_start_free = self.is_module_start_free(pre.module());
+        let linked = pre.into();
+        let known = self.known_start(&linked);
         SessionMachine::open(
             Arc::clone(&self.engine),
-            pre,
+            linked.pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
-            is_start_free,
+            known,
             config,
             handler,
         )
@@ -301,7 +415,7 @@ impl SandboxEngine {
     /// Run a reactor module's `prepare` export once and return a captured `Snapshot`.
     pub fn prepare_snapshot<F>(
         &self,
-        pre: InstancePre<StoreState>,
+        pre: impl Into<Prelinked>,
         config: SessionConfig,
         prelude_code: &str,
         provenance: SnapshotProvenance,
@@ -311,14 +425,15 @@ impl SandboxEngine {
         F: FnMut(u64, HostRequest) -> HostReply,
     {
         process().check_not_forked()?;
-        let is_start_free = self.is_module_start_free(pre.module());
+        let linked = pre.into();
+        let known = self.known_start(&linked);
         prepare_snapshot(
             Arc::clone(&self.engine),
-            pre,
+            linked.pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
-            is_start_free,
+            known.is_start_free,
             config,
             prelude_code,
             provenance,
@@ -340,28 +455,22 @@ impl SandboxEngine {
         if effective_ctx.explicit_cache_dir.is_none() {
             effective_ctx.explicit_cache_dir = self.module_cache.cache_dir().map(Path::to_path_buf);
         }
-        let (guard, judged_ids) =
-            grants::judge_host_grants_with_identities(grants, &effective_ctx)?;
+        let (guard, judged) = grants::judge_host_grants_with_identities(grants, &effective_ctx)?;
         let mut mounts = Vec::with_capacity(grants.len());
-        for (g, judged_id) in grants.iter().zip(judged_ids.iter()) {
-            let dir_fs =
-                wasi_p1::HostDirFs::open_ambient(&g.host_path, g.writable).map_err(|e| {
-                    CoreError::InvalidGrant(format!(
-                        "failed opening host grant '{}': {e}",
-                        g.host_path.display()
-                    ))
-                })?;
-            let (opened_dev, opened_ino) = dir_fs.root_identity().map_err(|e| {
-                CoreError::InvalidGrant(format!(
-                    "failed verifying opened host grant '{}': {e}",
-                    g.host_path.display()
-                ))
-            })?;
-            if opened_dev != judged_id.device || opened_ino != judged_id.inode {
+        for (g, judged_grant) in grants.iter().zip(judged.iter()) {
+            let mut dir_fs = wasi_p1::HostDirFs::open_ambient(&g.host_path, g.writable)
+                .map_err(|e| unopened_grant("opening", &g.host_path, &e))?;
+            let (opened_dev, opened_ino) = dir_fs
+                .root_identity()
+                .map_err(|e| unopened_grant("verifying opened", &g.host_path, &e))?;
+            if opened_dev != judged_grant.id.device || opened_ino != judged_grant.id.inode {
                 return Err(CoreError::InvalidGrant(format!(
                     "host grant '{}' changed between validation and open",
                     g.host_path.display()
                 )));
+            }
+            if let Some(prefix) = &judged_grant.hides {
+                dir_fs = dir_fs.hiding(prefix);
             }
             if g.guest_path == "/" && g.writable {
                 use wasi_p1::HandleFs;
@@ -388,16 +497,19 @@ impl SandboxEngine {
     ) -> Result<Vec<u8>, CoreError> {
         #[cfg(feature = "cranelift")]
         {
-            let cfg = build_wasmtime_config(pool_config, Some(target_triple))?;
+            let cfg = build_wasmtime_config(
+                pool_config,
+                Some(target_triple),
+                FEWEST_MEMORIES_FOR_EACH_INSTANCE,
+            )?;
             let engine = Engine::new(&cfg).map_err(|e| {
                 CoreError::EngineConfig(format!(
                     "Wasmtime Engine::new for target '{target_triple}' failed: {e:#}"
                 ))
             })?;
             engine.precompile_module(wasm_bytes).map_err(|e| {
-                CoreError::Wasmtime(format!(
-                    "precompile_module for target '{target_triple}' failed: {e:#}"
-                ))
+                let what = format!("precompile_module for target '{target_triple}' failed");
+                error::not_compiled(&what, wasm_bytes, &e)
             })
         }
         #[cfg(not(feature = "cranelift"))]
@@ -416,7 +528,11 @@ impl SandboxEngine {
     ) -> Result<String, CoreError> {
         #[cfg(feature = "cranelift")]
         {
-            let cfg = build_wasmtime_config(pool_config, Some(target_triple))?;
+            let cfg = build_wasmtime_config(
+                pool_config,
+                Some(target_triple),
+                FEWEST_MEMORIES_FOR_EACH_INSTANCE,
+            )?;
             let engine = Engine::new(&cfg).map_err(|e| {
                 CoreError::EngineConfig(format!(
                     "Wasmtime Engine::new for target '{target_triple}' failed: {e:#}"
@@ -457,9 +573,42 @@ pub fn host_target_triple() -> Option<&'static str> {
     }
 }
 
+/// How many memories a pool has for each instance. A memory that last held the same module is
+/// the quickest to start, and one that held another has to be mapped anew, so a pool that runs
+/// many small files of the caller's own is faster with more memories than runs. Each may keep
+/// `linear_memory_keep_resident` bytes for as long as the pool is there.
+const MEMORIES_FOR_EACH_INSTANCE: u32 = 8;
+
+/// The same on a system that has no room for the addresses of so many. A memory takes 4 GiB of
+/// them, and some 64-bit Arm systems give a process 512 GiB in all.
+const FEWEST_MEMORIES_FOR_EACH_INSTANCE: u32 = 2;
+
+/// How much of each program's stack is cleared by hand after a run, and kept. What a run used
+/// below it is given back to the system, for which every processor at work on this process is
+/// interrupted.
+#[cfg(any(feature = "pooling", target_os = "linux"))]
+const STACK_KEPT: usize = 64 * 1024;
+
+/// The engine that runs programs here.
+fn new_engine(pool_config: &PoolConfig) -> Result<Engine, CoreError> {
+    let failed =
+        |e: wasmtime::Error| CoreError::EngineConfig(format!("Wasmtime Engine::new failed: {e:#}"));
+    let made = Engine::new(&build_wasmtime_config(
+        pool_config,
+        None,
+        MEMORIES_FOR_EACH_INSTANCE,
+    )?);
+    if made.is_ok() || !pool_config.enabled {
+        return made.map_err(failed);
+    }
+    let fewer = build_wasmtime_config(pool_config, None, FEWEST_MEMORIES_FOR_EACH_INSTANCE)?;
+    Engine::new(&fewer).map_err(failed)
+}
+
 fn build_wasmtime_config(
     pool_config: &PoolConfig,
     explicit_target: Option<&str>,
+    memories_for_each_instance: u32,
 ) -> Result<Config, CoreError> {
     let mut cfg = Config::new();
     cfg.consume_fuel(true);
@@ -494,20 +643,33 @@ fn build_wasmtime_config(
     #[cfg(feature = "pooling")]
     if explicit_target.is_none() && pool_config.enabled {
         let n = pool_config.total_core_instances.max(1);
+        let memories = n.saturating_mul(memories_for_each_instance);
         let mut pool = PoolingAllocationConfig::new();
         pool.total_core_instances(n)
-            .total_memories(n.saturating_mul(2))
+            .total_memories(memories)
+            // Each may keep what its last run left, so that the next of the same module is quick.
+            .max_unused_warm_slots(memories)
             .total_tables(n)
             .total_gc_heaps(n)
             .total_stacks(n.saturating_mul(2))
             .table_elements(pool_config.table_elements as usize)
             .max_core_instance_size(pool_config.max_core_instance_size)
             .max_memory_size(pool_config.max_memory_size)
-            .async_stack_keep_resident(0)
+            .async_stack_keep_resident(STACK_KEPT)
             .linear_memory_keep_resident(pool_config.linear_memory_keep_resident)
+            // Of a table, only the few pages a run wrote are cleared, and none is given back.
+            .table_keep_resident(pool_config.table_elements as usize * size_of::<usize>())
             .decommit_batch_size(1)
             .pagemap_scan(Enabled::Auto);
         cfg.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+    }
+    #[cfg(not(feature = "pooling"))]
+    let _ = memories_for_each_instance;
+
+    // A pool has its stacks. Without one, a stack is used again once it is cleared.
+    #[cfg(target_os = "linux")]
+    if let Some(stacks) = platform::used_again_stacks(STACK_KEPT) {
+        cfg.with_host_stack(stacks);
     }
 
     Ok(cfg)

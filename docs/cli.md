@@ -33,7 +33,7 @@ Four options mean the same in every subcommand that takes them.
 | `--store <path>` | Uses another store. `WASIVERSE_STORE` does the same | your platform's folder |
 | `--cache-dir <path>` | Keeps compiled programs in another folder. `WASIVERSE_CACHE` does the same | your platform's folder |
 | `--system-cache` | Uses the system's shared compile cache, `/usr/local/share/wasiverse/cache` on Linux and macOS, and `%ProgramData%\wasiverse\cache` on Windows. An administrator fills it, and others may read it. `--cache-dir` wins over it | off |
-| `--catalog <path>` | Reads the programs from a catalog file of your own in place of the built-in one. Such a catalog installs no compiled program into the default cache or the system cache. Its programs are compiled with no compile limit, so name only a catalog you trust. A catalog file, `artifacts.toml`, is for the version of wasiverse that made it, and its format is not a promise between versions | the built-in catalog |
+| `--catalog <path>` | Reads the programs from a catalog file of your own in place of the built-in one. Such a catalog installs no compiled program into the default cache or the system cache. Its programs are held to the [compile limits](sandbox.md#limits), which do not bound every compile, so name only a catalog you trust. A catalog file, `artifacts.toml`, is for the version of wasiverse that made it, and its format is not a promise between versions | the built-in catalog |
 
 ## Run
 
@@ -56,8 +56,8 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--env <KEY>=<VALUE>` | Gives the program one environment variable; repeat it for more. The program sees only the variables named here | none |
 | `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program. The file is trusted to compile, as [Limits](sandbox.md#limits) explains | none |
 | `--entrypoint <name>` | With `--wasm`, starts the WebAssembly file at this export, or `command` or `reactor` | `command` |
-| `--max-wasm-bytes <n>` | With `--wasm`, the largest file compiled, or `none` | 128 MiB |
-| `--max-wasm-function-cost <n>` | With `--wasm`, the highest estimated compile cost of one function, as [Limits](sandbox.md#limits) says, or `none` | 1,000 |
+| `--max-wasm-bytes <n>` | With `--wasm` or `--catalog`, the largest file compiled, or `none` | 128 MiB |
+| `--max-wasm-function-cost <n>` | With `--wasm` or `--catalog`, the highest estimated compile cost of one function, as [Limits](sandbox.md#limits) says, or `none` | 1,000 |
 | `--timeout-s <seconds>` | Time limit, in seconds | 60 |
 | `--max-fuel <n>` | Compute limit, in instructions | none |
 | `--max-memory-bytes <n>` | Memory limit, from 1 byte to 4 GiB | 1 GiB |
@@ -79,7 +79,7 @@ A program that is not downloaded is fetched first. The command prints one line o
 
 The cache folder must be yours alone. The command makes it that way when it creates it. A folder that others can write is not used, and on Linux and macOS neither is one that others can read. Each program is then compiled again in memory, and the command prints one warning line on standard error that names the folder. A cache copied from another folder or host is not used either, unless you pass `--trust-copied-cache`. The program is compiled again, and the warning line says that the copy was refused.
 
-A WebAssembly file over `--max-wasm-bytes` or `--max-wasm-function-cost` is refused before the command reads standard input, and the command exits 1. The refusal names the function by its index in the file, its estimate, the flag, and what most of the estimate comes from, as in `error: function 12 of the WebAssembly file has an estimated compile cost of at least 1001, over --max-wasm-function-cost (1000), mostly from 22250 branches that follow one another`. A large function of generated code may be refused. For a file you trust, raise `--max-wasm-function-cost`, or pass `none`.
+A WebAssembly file over `--max-wasm-bytes` or `--max-wasm-function-cost` is refused before the command reads standard input, and the command exits 1. The refusal names the function by its index in the file, its estimate, the flag, and what most of the estimate comes from, as in `error: function 12 of the WebAssembly file has an estimated compile cost of at least 1001, over --max-wasm-function-cost (1000), mostly from 22250 branches that follow one another`. A large function of generated code may be refused. For a file you trust, raise `--max-wasm-function-cost`, or pass `none`. A program from a catalog of your own is held to the same two limits when a run is about to compile it.
 
 When the command cannot write the program's output, it says so and exits 1. A closed pipe ends it quietly with status 1.
 
@@ -135,7 +135,7 @@ With no program named, it lists the catalog on standard error and exits 2.
 | `--all` | Downloads every program |
 | `--from <folder>` | Reads the release's files from a folder and opens no connection |
 | `--base-url <url>` | Downloads from a mirror. `WASIVERSE_BASE_URL` does the same |
-| `--compile` | Compiles each program into the cache when the release has no compiled program for this platform |
+| `--compile` | Compiles each program into the cache when the release has no compiled program for this platform. A program from a catalog of your own is held to the default compile limits first |
 | `--cpu-profile <profile>` | With `--compile`, compiles for `portable` or `native`, as `run` does |
 | `--store`, `--cache-dir`, `--system-cache`, `--catalog` | As [above](#subcommands) |
 | `--json` | Prints the files it checked as JSON |
@@ -164,13 +164,13 @@ wasiverse packages python --json
 
 ## Compile
 
-`wasiverse compile --program <name>` compiles a downloaded program into the cache. `--wasm <path>` compiles a WebAssembly file of your own instead. Such a file is held to `--max-wasm-bytes` and `--max-wasm-function-cost` before it is compiled, as `run --wasm` holds one.
+`wasiverse compile --program <name>` compiles a downloaded program into the cache. `--wasm <path>` compiles a WebAssembly file of your own instead. Such a file is held to `--max-wasm-bytes` and `--max-wasm-function-cost` before it is compiled, as `run --wasm` holds one. So is a program from a catalog of your own. Once compiled into the cache, a program is not held to the limits again, so this is how to accept one that a run, a session, or a download refuses. Pass `--max-wasm-function-cost none` for a program you trust.
 
 | Option | What it does |
 |---|---|
 | `--program <name>` | Compiles a downloaded program |
 | `--wasm <path>` | Compiles a WebAssembly file of your own |
-| `--max-wasm-bytes <n>`, `--max-wasm-function-cost <n>` | With `--wasm`, the two compile limits, as `run` takes them |
+| `--max-wasm-bytes <n>`, `--max-wasm-function-cost <n>` | With `--wasm` or `--catalog`, the two compile limits, as `run` takes them |
 | `--target <triple>` | Compiles for another platform, such as `aarch64-unknown-linux-gnu` |
 | `--out <path>` | Writes the compiled program to this file instead of the cache. The path may not be inside a cache folder the command knows, whether the platform's, the one `WASIVERSE_CACHE` names, or the one `--cache-dir` names |
 | `--cpu-profile <profile>` | Compiles for `portable` or `native`, as `run` does |

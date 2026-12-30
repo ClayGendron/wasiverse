@@ -9,7 +9,7 @@ import {
 } from "../index.mjs";
 import {
   loadWasm, refusingChanges, testCase, sessionPrograms, handleStat, fileHandles, missing, awaited,
-  keepingProvider, BLOB, frames, throwsWith, main,
+  keepingProvider, BLOB, frames, throwsWith, countingBuffers, drivenMount, main,
 } from "./helpers.mjs";
 
 testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_containment", async () => {
@@ -499,38 +499,24 @@ testCase("a_handle_providers_write_arrives_as_a_buffer", async () => {
   }
 });
 
-// A file a program writes in small pieces is held in one buffer that grows by doubling, so the
-// bytes the adapter allocates for it, and its time, grow in step with the file, not with its
-// square. The provider gets the file whole at the close.
+// A file a program writes in small pieces is held in pages that a write copies no other part of,
+// so the bytes the adapter allocates for it, and its time, grow in step with the file, not with
+// its square. The provider gets the file whole at the close.
 testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size", async () => {
   const appendWasm = loadWasm("append_chunks");
   const CHUNK = 64 * 1024;
   const measure = (writes) => {
     const kept = new Map();
     const mount = new Mount(keepingProvider(kept), "/", { writable: true });
-    // Every Buffer the library makes while the program runs is counted by its length.
-    const real = { alloc: Buffer.alloc, allocUnsafe: Buffer.allocUnsafe, from: Buffer.from };
-    let made = 0;
-    Buffer.alloc = (size, ...rest) => {
-      made += size;
-      return real.alloc.call(Buffer, size, ...rest);
-    };
-    Buffer.allocUnsafe = (size) => {
-      made += size;
-      return real.allocUnsafe.call(Buffer, size);
-    };
-    Buffer.from = (value, ...rest) => {
-      const out = real.from.call(Buffer, value, ...rest);
-      made += out.length;
-      return out;
-    };
+    const counter = countingBuffers();
     const started = process.hrtime.bigint();
     let done;
     try {
       done = runWasm(appendWasm, ["prog", String(writes)], { mounts: [mount], timeoutMs: 120000 });
     } finally {
-      Object.assign(Buffer, real);
+      counter.stop();
     }
+    const { made } = counter;
     const ms = Number(process.hrtime.bigint() - started) / 1e6;
     assert.equal(done.exitCode, 0, done.stderr.toString());
     assert.deepEqual([done.stdout.readUInt32LE(0), done.stdout.readUInt32LE(4)], [writes, 0]);
@@ -542,8 +528,8 @@ testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size
   measure(16);
   const small = measure(64);
   const big = measure(512);
-  // The library's own bytes are each piece as it arrives, the doubling buffer, and the file's
-  // bytes at the close: a few times the file. Copying the file on every write made 256 times it.
+  // The library's own bytes are each piece as it arrives, the pages, and the file's bytes at the
+  // close: a few times the file. Copying the file on every write made 256 times it.
   for (const m of [small, big]) {
     assert.ok(m.made <= 6 * m.size, `${m.made} bytes made for a file of ${m.size}`);
   }
@@ -551,33 +537,36 @@ testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size
   assert.ok(big.ms < 24 * small.ms + 2000, `${small.ms} ms for 4 MiB, ${big.ms} ms for 32 MiB`);
 });
 
-// A mount served by path, driven by the requests the engine sends, with no program and no addon,
-// so a test sees what a provider holds after each one.
-function drivenMount(provider, limit = 64 << 20) {
-  const { prepareMounts } = createRequire(import.meta.url)("../lib/mounts.cjs");
-  const { served, budget } = prepareMounts([new Mount(provider, "/m", { writable: true })]);
-  budget.limitBytes = limit;
-  const adapter = served.get("/m");
-  const call = (req) => adapter.dispatchSync(req);
-  return {
-    adapter,
-    budget,
-    call,
-    open(p, flags = {}) {
-      const access = "ReadWrite";
-      const r = call({ Open: { mount_id: 1, path: p, folder_only: false, follow_symlinks: true, open_flags: flags, access, fd_flags: {} } });
-      assert.ok(r.Opened, JSON.stringify(r));
-      return r.Opened.handle;
-    },
-    write: (h, data, at) =>
-      call({ Write: { mount_id: 1, handle: h, target: at === undefined ? "Append" : { At: at }, data: Array.from(Buffer.from(data)) } }),
-    read: (h, offset = 0, n = 1 << 20) =>
-      Buffer.from(call({ ReadAt: { mount_id: 1, handle: h, offset, max_bytes: n } }).Bytes),
-    size: (h, size) => call({ SetSize: { mount_id: 1, handle: h, size } }),
-    sync: (h) => call({ Sync: { mount_id: 1, handle: h, data_only: false } }),
-    close: (h, commit = true) => call({ Close: { mount_id: 1, handle: h, commit } }),
+// The library holds each open file of a mount served by path whole, and hands the program's half a
+// long piece at a time, so a program that reads in small pieces does not come to JavaScript's
+// thread for each. A mount served by handle is asked for each, since its file may change.
+testCase("a_file_served_by_path_is_asked_for_in_long_pieces", async () => {
+  const { StagedBytes } = createRequire(import.meta.url)("../lib/staged.cjs");
+  const own = StagedBytes.prototype.read;
+  const file = crypto.randomBytes(900_000);
+  const wasm = loadWasm("read_named");
+  const reads = [];
+  StagedBytes.prototype.read = function (start, end) {
+    reads.push([start, end]);
+    return own.call(this, start, end);
   };
-}
+  try {
+    const byPath = keepingProvider(new Map([["/f", file]]));
+    for (const [run, provider] of [[runWasm, byPath], [runWasmAsync, awaited(byPath)]]) {
+      const res = await run(wasm, ["read_named", "f"], { mounts: [new Mount(provider, "/m")] });
+      assert.ok(res.exitCode === 0 && res.stdout.equals(file), "the bytes are the file's");
+      assert.deepEqual(reads.splice(0), [[0, file.length]]);
+    }
+  } finally {
+    StagedBytes.prototype.read = own;
+  }
+  let asked = 0;
+  const handle = fileHandles((kind) => {
+    if (kind === "ReadAt") return { Bytes: Buffer.from(asked++ < 3 ? `${asked}` : "") };
+  });
+  const res = runWasm(wasm, ["read_named", "f"], { mounts: [new Mount({ handle }, "/m")] });
+  assert.equal(res.stdout.toString(), "123");
+});
 
 // Every Buffer the library hands the caller's code holds those bytes alone: its memory is its own
 // and exactly as long, so code that reads `.buffer`, as a hash or `fs.write` without the offset
@@ -794,21 +783,18 @@ testCase("writes_at_each_doubling_land_in_their_own_file_alone", () => {
 });
 
 // A program that cuts a file and writes past the cut, a thousand times, moves the file a few times
-// in all, not once a pair, wherever it cuts. Each cut is chosen from the buffer's size, as a
-// program can compute it, just under each fraction of the buffer a rule could give room back at.
+// in all, not once a pair, wherever it cuts. Each cut is chosen from the size of the largest
+// piece the adapter holds the file in, as a program can compute it, just under each fraction of
+// that piece a rule could give room back at.
 testCase("a_file_cut_and_written_again_is_not_moved_at_each_pair", () => {
-  const real = Buffer.alloc;
   for (const fraction of [2, 3, 4, 8]) {
     const m = drivenMount(keepingProvider());
     const h = m.open("/t", { create: true, truncate: true });
-    m.size(h, 1 << 20);
+    m.write(h, "x".repeat(1 << 20), 0);
     m.write(h, "x");
-    const room = () => m.adapter.handles.get(h).buf.length;
-    let made = 0;
-    Buffer.alloc = (size, ...rest) => {
-      made += size;
-      return real.call(Buffer, size, ...rest);
-    };
+    const { bytes } = m.adapter.handles.get(h);
+    const room = () => Math.max(bytes.base.length, ...[...bytes.pages.values()].map((page) => page.length));
+    const counter = countingBuffers();
     try {
       for (let i = 0; i < 1000; i += 1) {
         const cut = Math.max(Math.ceil(room() / fraction) - 1, 0);
@@ -816,11 +802,164 @@ testCase("a_file_cut_and_written_again_is_not_moved_at_each_pair", () => {
         m.write(h, "ab", cut);
       }
     } finally {
-      Buffer.alloc = real;
+      counter.stop();
     }
+    const { made } = counter;
     assert.ok(made <= 4 << 20, `cuts at 1/${fraction}: ${made} bytes made for a file of at most 1 MiB`);
     m.close(h, false);
   }
+});
+
+// A path provider that keeps files and folders in a Map, a folder as null, and takes every change.
+function treeProvider(tree = new Map([["/", null]])) {
+  const at = (p) => (tree.has(p) ? tree.get(p) : missing());
+  const under = (p) => (q) => q === p || q.startsWith(p === "/" ? p : p + "/");
+  return {
+    tree,
+    stat: (p) => (at(p) === null ? { kind: "dir" } : { kind: "file", size: at(p).length }),
+    list: (p) => {
+      const top = p === "/" ? p : p + "/";
+      const names = [...tree.keys()].filter((q) => q !== "/" && q.startsWith(top) && !q.slice(top.length).includes("/"));
+      return names.map((q) => ({ name: q.slice(top.length), kind: tree.get(q) === null ? "dir" : "file" }));
+    },
+    read: (p) => (at(p) === null ? Errno.EISDIR : at(p)),
+    write: (p, data) => void tree.set(p, data),
+    mkdir: (p) => void tree.set(p, null),
+    remove: (p) => void tree.delete(p),
+    rmdir: (p) => void tree.delete(p),
+    rename: (from, to) => {
+      const moved = [...tree.keys()].filter(under(from));
+      const kept = moved.map((q) => [to + q.slice(from.length), tree.get(q)]);
+      for (const q of moved) tree.delete(q);
+      tree.delete(to);
+      for (const [q, data] of kept) tree.set(q, data);
+    },
+  };
+}
+
+// The number of a file is its own for as long as the program can tell the file apart: by its
+// path, under whatever folder it was renamed to, in a listing, and by a handle that is open. No
+// two files that can be told apart at once share one. Random calls are made beside a model that
+// gives each file an identity as it is made, and once every file is closed and gone, the
+// adapter's tables hold nothing.
+testCase("each_file_keeps_a_number_of_its_own_through_any_calls", () => {
+  let seed = 20260101;
+  const random = (n) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return (seed >>> 8) % n;
+  };
+  const pick = (list) => list[random(list.length)];
+  for (let round = 0; round < 30; round += 1) {
+    const provider = treeProvider();
+    const m = drivenMount(provider);
+    // Each path's identity, each open handle's, and the number each identity was given.
+    const ids = new Map();
+    const open = new Map();
+    const numbers = new Map();
+    let next = 0;
+    const log = [];
+    const told = (id, ino, how) => {
+      if (!numbers.has(id)) numbers.set(id, ino);
+      assert.equal(ino, numbers.get(id), how + " after " + log.slice(-12).join(", "));
+    };
+    const ask = (req) => m.call(req);
+    const stat = (p) => ask({ StatPath: { mount_id: 1, path: p, follow_symlinks: true } }).Stat.ino;
+    const alive = () => [...ids.keys()];
+    const folders = () => ["/", ...alive().filter((p) => provider.tree.get(p) === null)];
+    const isFree = (p) => !provider.tree.has(p);
+    const childOf = (dir) => (dir === "/" ? "/" : dir + "/") + pick(["a", "b", "c"]);
+    const isEmpty = (p) => !alive().some((q) => q.startsWith(p + "/"));
+    const openFlags = { mount_id: 1, folder_only: false, follow_symlinks: true, open_flags: {}, access: "ReadOnly", fd_flags: {} };
+    const steps = {
+      make() {
+        const p = childOf(pick(folders()));
+        if (!isFree(p)) return;
+        if (random(2)) ask({ Mkdir: { mount_id: 1, path: p } });
+        else m.close(m.open(p, { create: true, truncate: true }));
+        ids.set(p, next++);
+        log.push("make " + p);
+      },
+      open() {
+        if (alive().length === 0) return;
+        const p = pick(alive());
+        const { handle, stat: st } = ask({ Open: { ...openFlags, path: p } }).Opened;
+        open.set(handle, ids.get(p));
+        log.push("open " + p);
+        told(ids.get(p), st.ino, "open " + p);
+      },
+      close() {
+        if (open.size === 0) return;
+        const handle = pick([...open.keys()]);
+        m.close(handle);
+        open.delete(handle);
+        log.push("close");
+      },
+      remove() {
+        const gone = alive().filter(isEmpty);
+        if (gone.length === 0) return;
+        const p = pick(gone);
+        ask(provider.tree.get(p) === null ? { Rmdir: { mount_id: 1, path: p } } : { Remove: { mount_id: 1, path: p } });
+        ids.delete(p);
+        log.push("remove " + p);
+      },
+      rename() {
+        if (alive().length === 0) return;
+        const from = pick(alive());
+        const to = childOf(pick(folders()));
+        if (to === from || to.startsWith(from + "/") || from.startsWith(to + "/")) return;
+        if (!isFree(to)) {
+          const kinds = [from, to].map((p) => provider.tree.get(p) === null);
+          if (kinds[0] !== kinds[1] || (kinds[1] && !isEmpty(to))) return;
+        }
+        ask({ Rename: { mount_id: 1, old_path: from, new_path: to } });
+        const moved = alive().filter((p) => p === from || p.startsWith(from + "/")).map((p) => [to + p.slice(from.length), ids.get(p), p]);
+        ids.delete(to);
+        for (const [, , p] of moved) ids.delete(p);
+        for (const [p, id] of moved) ids.set(p, id);
+        log.push("rename " + from + " " + to);
+      },
+    };
+    const check = () => {
+      for (const [p, id] of ids) if (random(3)) told(id, stat(p), "stat " + p);
+      for (const [handle, id] of open) told(id, ask({ StatHandle: { mount_id: 1, handle } }).Stat.ino, "fstat");
+      const dir = pick(folders());
+      const { handle } = ask({ Open: { ...openFlags, path: dir, folder_only: true } }).Opened;
+      const top = dir === "/" ? "/" : dir + "/";
+      for (const entry of ask({ ReaddirPage: { mount_id: 1, handle, cursor: null, max_entries: 99 } }).DirPage.entries) {
+        told(ids.get(top + entry.name), entry.ino, "list " + dir);
+      }
+      m.close(handle);
+      const now = [...new Set([...ids.values(), ...open.values()])].filter((id) => numbers.has(id));
+      assert.equal(new Set(now.map((id) => numbers.get(id))).size, now.length, "two files share a number after " + log.slice(-12).join(", "));
+    };
+    for (let i = 0; i < 120; i += 1) {
+      steps[pick(["make", "make", "open", "close", "remove", "rename", "rename"])]();
+      check();
+    }
+    for (const handle of open.keys()) m.close(handle);
+    while (ids.size > 0) steps.remove();
+    assert.equal(m.adapter.inodes.size, 0, "entries no file needs");
+  }
+});
+
+// A folder moved into the place of the one it was made in keeps its number, so what is made in it
+// next is named under it, and so on each time round. No name may be held whole for each round.
+testCase("a_folder_moved_round_and_round_costs_what_one_folder_costs", () => {
+  const { inodes } = drivenMount(treeProvider()).adapter;
+  const seen = new Set([inodes.of("/a")]);
+  const begun = performance.now();
+  for (let i = 0; i < 5000; i++) {
+    seen.add(inodes.of("/a/b"));
+    inodes.renamed("/a/b", "/t");
+    inodes.removed("/a");
+    inodes.renamed("/t", "/a");
+  }
+  assert.ok(performance.now() - begun < 10_000, `took ${performance.now() - begun} ms`);
+  assert.equal(seen.size, 5001);
+  // A name the folder goes by has at most as many parts as its bound, and a few names beside it.
+  assert.ok(inodes.size < 2100, `the table holds ${inodes.size}`);
+  inodes.removed("/a");
+  assert.equal(inodes.size, 0);
 });
 
 await main();

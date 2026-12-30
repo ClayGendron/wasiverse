@@ -1,96 +1,21 @@
-// Wasiverse JS/TS sandbox runtime bootstrap (QuickJS-ng 0.18.0 + OXC + SQLite 3.54.1).
+// Wasiverse JS/TS sandbox runtime bootstrap (QuickJS-ng 0.18.0 + OXC + SQLite 3.55.0).
 (function initWasiverseJs(G) {
   "use strict";
 
-  // 1. Reseed Math.random() from WASI random_get at run() entry for deterministic replay. A session
-  // started from a snapshot seeds it again, so two sessions from one snapshot draw apart.
-  // One function, whose state a new seed replaces in place: a reference to Math.random kept
-  // before a snapshot draws from the new seed too.
-  let s0 = 0;
-  let s1 = 0;
-  let s2 = 0;
-  let s3 = 0;
-  function seedMathRandom() {
-    const seed = G.__wasi_random_bytes(16);
-    const dv = new DataView(seed.buffer, seed.byteOffset, seed.byteLength);
-    s0 = dv.getUint32(0, true) || 0x9e3779b9;
-    s1 = dv.getUint32(4, true) || 0x243f6a88;
-    s2 = dv.getUint32(8, true) || 0xb7e15162;
-    s3 = dv.getUint32(12, true) || 0x6a09e667;
-  }
-  function rotl(x, k) {
-    return ((x << k) | (x >>> (32 - k))) >>> 0;
-  }
-  Math.random = function random() {
-    const result = Math.imul(rotl(Math.imul(s1, 5) >>> 0, 7), 9) >>> 0;
-    const t = (s1 << 9) >>> 0;
-    s2 ^= s0;
-    s3 ^= s1;
-    s1 ^= s2;
-    s0 ^= s3;
-    s2 ^= t;
-    s3 = rotl(s3, 11);
-    return result / 4294967296;
-  };
-  seedMathRandom();
+  // 1. This file is evaluated once, when the program is made, and never by a call. What belongs to
+  // one call, its arguments, environment, folder, clock, and random numbers, is taken in
+  // __wasiverse_resume.
 
-  // 2. UTF-8 TextEncoder / TextDecoder + Base64 atob / btoa
-  function utf8Encode(str) {
-    const s = String(str);
-    const out = [];
-    for (let i = 0; i < s.length; i++) {
-      let cp = s.codePointAt(i);
-      if (cp > 0xffff) i++;
-      if (cp < 0x80) {
-        out.push(cp);
-      } else if (cp < 0x800) {
-        out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
-      } else if (cp < 0x10000) {
-        out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-      } else {
-        out.push(
-          0xf0 | (cp >> 18),
-          0x80 | ((cp >> 12) & 0x3f),
-          0x80 | ((cp >> 6) & 0x3f),
-          0x80 | (cp & 0x3f)
-        );
-      }
-    }
-    return new Uint8Array(out);
-  }
-
-  function utf8Decode(bytes) {
-    const u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    let out = "";
-    let i = 0;
-    while (i < u.length) {
-      const b0 = u[i++];
-      if (b0 < 0x80) {
-        out += String.fromCharCode(b0);
-      } else if ((b0 & 0xe0) === 0xc0 && i < u.length) {
-        out += String.fromCharCode(((b0 & 0x1f) << 6) | (u[i++] & 0x3f));
-      } else if ((b0 & 0xf0) === 0xe0 && i + 1 < u.length) {
-        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((u[i++] & 0x3f) << 6) | (u[i++] & 0x3f));
-      } else if ((b0 & 0xf8) === 0xf0 && i + 2 < u.length) {
-        const cp =
-          ((b0 & 0x07) << 18) |
-          ((u[i++] & 0x3f) << 12) |
-          ((u[i++] & 0x3f) << 6) |
-          (u[i++] & 0x3f);
-        out += String.fromCodePoint(cp);
-      } else {
-        out += "\ufffd";
-      }
-    }
-    return out;
-  }
+  // 2. UTF-8 TextEncoder / TextDecoder + Base64. atob and btoa are the engine's own.
+  const utf8Encode = G.__utf8_encode;
+  const utf8Decode = G.__utf8_decode;
 
   class TextEncoder {
     constructor() {
       this.encoding = "utf-8";
     }
     encode(input = "") {
-      return utf8Encode(input);
+      return utf8Encode(String(input));
     }
   }
   class TextDecoder {
@@ -103,67 +28,13 @@
       if (ArrayBuffer.isView(input)) {
         return utf8Decode(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
       }
-      return utf8Decode(input);
+      return utf8Decode(new Uint8Array(input));
     }
   }
   G.TextEncoder = TextEncoder;
   G.TextDecoder = TextDecoder;
 
-  const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  function bytesToBase64(u8) {
-    let out = "";
-    for (let i = 0; i < u8.length; i += 3) {
-      const a = u8[i];
-      const b = i + 1 < u8.length ? u8[i + 1] : 0;
-      const c = i + 2 < u8.length ? u8[i + 2] : 0;
-      const t = (a << 16) | (b << 8) | c;
-      out += B64_CHARS[(t >> 18) & 63];
-      out += B64_CHARS[(t >> 12) & 63];
-      out += i + 1 < u8.length ? B64_CHARS[(t >> 6) & 63] : "=";
-      out += i + 2 < u8.length ? B64_CHARS[t & 63] : "=";
-    }
-    return out;
-  }
-  function base64ToBytes(str) {
-    const clean = String(str).replace(/\s+/g, "");
-    const out = [];
-    for (let i = 0; i < clean.length; i += 4) {
-      const c0 = B64_CHARS.indexOf(clean[i]);
-      const c1 = B64_CHARS.indexOf(clean[i + 1]);
-      const c2 = clean[i + 2] === "=" ? -1 : B64_CHARS.indexOf(clean[i + 2]);
-      const c3 = clean[i + 3] === "=" ? -1 : B64_CHARS.indexOf(clean[i + 3]);
-      if (c0 < 0 || c1 < 0) throw new Error("invalid base64");
-      const t = (c0 << 18) | (c1 << 12) | ((c2 < 0 ? 0 : c2) << 6) | (c3 < 0 ? 0 : c3);
-      out.push((t >> 16) & 0xff);
-      if (c2 >= 0) out.push((t >> 8) & 0xff);
-      if (c3 >= 0) out.push(t & 0xff);
-    }
-    return new Uint8Array(out);
-  }
-  function bytesToHex(u8) {
-    let out = "";
-    for (let i = 0; i < u8.length; i++) out += u8[i].toString(16).padStart(2, "0");
-    return out;
-  }
-  function hexToBytes(str) {
-    const s = String(str);
-    const out = new Uint8Array(Math.floor(s.length / 2));
-    for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(i * 2, i * 2 + 2), 16);
-    return out;
-  }
-
-  G.btoa = function btoa(s) {
-    const raw = String(s);
-    const u8 = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) u8[i] = raw.charCodeAt(i) & 0xff;
-    return bytesToBase64(u8);
-  };
-  G.atob = function atob(s) {
-    const u8 = base64ToBytes(s);
-    let out = "";
-    for (let i = 0; i < u8.length; i++) out += String.fromCharCode(u8[i]);
-    return out;
-  };
+  const bytesToHex = G.__hex_encode;
 
   // 3. Node Buffer
   class Buffer extends Uint8Array {
@@ -181,8 +52,8 @@
     static from(input, enc = "utf8") {
       if (typeof input === "string") {
         const e = String(enc).toLowerCase();
-        if (e === "base64") return new Buffer(base64ToBytes(input));
-        if (e === "hex") return new Buffer(hexToBytes(input));
+        if (e === "base64" || e === "base64url") return new Buffer(G.__base64_decode(input));
+        if (e === "hex") return new Buffer(G.__hex_decode(input));
         if (e === "latin1" || e === "binary") {
           const b = new Buffer(input.length);
           for (let i = 0; i < input.length; i++) b[i] = input.charCodeAt(i) & 0xff;
@@ -215,7 +86,7 @@
     toString(enc = "utf8", start = 0, end = this.length) {
       const slice = this.subarray(start, end);
       const e = String(enc).toLowerCase();
-      if (e === "base64") return bytesToBase64(slice);
+      if (e === "base64" || e === "base64url") return G.__base64_encode(slice, e === "base64url");
       if (e === "hex") return bytesToHex(slice);
       if (e === "latin1" || e === "binary") {
         let s = "";
@@ -292,7 +163,7 @@
     return out;
   };
 
-  // 5. Console, performance, crypto, URL, queueMicrotask, zero-Asyncify timers
+  // 5. Console, performance, crypto, URL, zero-Asyncify timers. queueMicrotask is the engine's own.
   function formatArgs(args) {
     return args.map((a) => (typeof a === "string" ? a : inspectVal(a))).join(" ");
   }
@@ -306,15 +177,15 @@
     error: (...a) => void G.__io_write(2, formatArgs(a) + "\n"),
   };
 
-  const t0 = Number(G.__wasi_mono_ns()) / 1e6;
-  G.performance = {
-    now: () => Number(G.__wasi_mono_ns()) / 1e6 - t0,
-    timeOrigin: G.__wasi_now_ms(),
-  };
-  // A session started from a snapshot: performance.now() goes on from the snapshot's last reading,
-  // and timeOrigin moves so that timeOrigin plus now() is the time of day.
-  function resumeClock() {
-    G.performance.timeOrigin = G.__wasi_now_ms() - G.performance.now();
+  let t0 = 0;
+  const performanceNow = () => Number(G.__wasi_mono_ns()) / 1e6 - t0;
+  G.performance = { now: performanceNow, timeOrigin: 0 };
+  // performance.now() counts from the start of a run or a session. In a session started from a
+  // snapshot it goes on from the snapshot's last reading. In both, timeOrigin plus now() is the
+  // time of day.
+  function resumeClock(fresh) {
+    if (fresh) t0 = Number(G.__wasi_mono_ns()) / 1e6;
+    G.performance.timeOrigin = G.__wasi_now_ms() - performanceNow();
   }
 
   G.crypto = {
@@ -331,8 +202,6 @@
       return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
     },
   };
-
-  G.queueMicrotask = (fn) => Promise.resolve().then(fn);
 
   let nextTimerId = 1;
   const timers = new Map();
@@ -843,8 +712,8 @@
   }
   G.__wasiverse_emit_exit = emitExit;
   const proc = {
-    argv: G.__raw_argv.slice(),
-    env: G.__proc_env(),
+    argv: [],
+    env: {},
     cwd: () => G.__proc_cwd(),
     chdir: (d) => G.__proc_chdir(String(d)),
     exit: (c = 0) => {
@@ -1062,7 +931,7 @@
     const bytes = toolBytes(value);
     if (bytes !== null) {
       if (depth >= TOOL_NESTING) throw new ToolArgumentError(`${where} nests deeper than ${TOOL_NESTING} levels`, "invalid_arguments");
-      return { $bytes: bytesToBase64(bytes) };
+      return { $bytes: G.__base64_encode(bytes) };
     }
     if (Array.isArray(value)) {
       if (depth >= TOOL_NESTING) throw new ToolArgumentError(`${where} nests deeper than ${TOOL_NESTING} levels`, "invalid_arguments");
@@ -1464,8 +1333,13 @@
     return spec.endsWith("/") || spec === "." || spec === "..";
   }
 
+  // The file the run was given, or null for code given as text. Code made by eval or Function has
+  // no file of its own, so an import() in it starts from this file's folder.
+  let mainFile = null;
+
   function resolveFilePath(baseFile, spec) {
-    const baseDir = baseFile && baseFile.startsWith("/") ? nodePath.dirname(baseFile) : proc.cwd();
+    const file = baseFile && baseFile.startsWith("/") ? baseFile : mainFile;
+    const baseDir = file ? nodePath.dirname(file) : proc.cwd();
     const candidate = spec.startsWith("/") ? nodePath.normalize(spec) : nodePath.resolve(baseDir, spec);
     const folderIndex = () => onlyMatch(spec, INDEX_FILES.map((index) => candidate + index));
     if (namesFolder(spec)) return folderIndex() || candidate;
@@ -1484,9 +1358,18 @@
     }
   }
 
-  // A JSON file is data, read as Node reads it: one leading byte-order mark is dropped first.
-  function jsonText(raw) {
+  // A file read as text or as JSON loses one leading byte-order mark, as Node drops it.
+  function withoutMark(raw) {
     return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  }
+
+  const jsonParse = JSON.parse;
+  function parsedJson(raw, file) {
+    try {
+      return jsonParse(withoutMark(raw));
+    } catch (err) {
+      throw new SyntaxError(`${file}: ${err.message}`);
+    }
   }
 
   G.__resolve_module_specifier = function __resolve_module_specifier(baseName, name) {
@@ -1497,21 +1380,27 @@
     return resolveFilePath(baseName, name);
   };
 
-  G.__load_module_source = function __load_module_source(modName) {
+  // A module's source text, or `{ value }`, the default export of a file read as data. `type` is
+  // what the import names, "json", "text", or "bytes", or "" when it names none. A file imported by
+  // no type is JSON when its name ends in .json, and code otherwise.
+  G.__load_module_source = function __load_module_source(modName, type) {
     if (modName.startsWith("__refused__:")) {
       const orig = modName.slice("__refused__:".length);
       throw new Error(`${orig} is not available in the sandbox`);
     }
     if (modName.startsWith("__builtin__:")) {
       const key = modName.slice("__builtin__:".length);
+      if (type !== "") throw new TypeError(`Module '${key}' is a built-in module, not one of type '${type}'`);
       const obj = BUILTINS[key];
       const names = Object.keys(obj).filter((k) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) && k !== "default");
       const exports = names.map((k) => `export const ${k} = __m[${JSON.stringify(k)}];`).join("\n");
       return `const __m = globalThis.__wasiverse_builtins[${JSON.stringify(key)}];\n${exports}\nexport default __m;\n`;
     }
+    if (type === "bytes") return { value: new Uint8Array(nodeFs.readFileSync(modName)) };
     const raw = nodeFs.readFileSync(modName, "utf8");
+    if (type === "text") return { value: withoutMark(raw) };
     // Data, never code: the text is parsed, so a statement in it fails as JSON.
-    if (modName.endsWith(".json")) return `export default JSON.parse(${JSON.stringify(jsonText(raw))});\n`;
+    if (type === "json" || modName.endsWith(".json")) return { value: parsedJson(raw, modName) };
     if (/\.(ts|tsx|jsx)$/.test(modName)) return G.__oxc_transpile(raw, modName);
     return raw;
   };
@@ -1545,14 +1434,21 @@
   function loadCommonJs(mod, resolved) {
     const raw = nodeFs.readFileSync(resolved, "utf8");
     if (resolved.endsWith(".json")) {
-      mod.exports = JSON.parse(jsonText(raw));
+      mod.exports = parsedJson(raw, resolved);
       return;
     }
     const code = /\.(ts|tsx|jsx)$/.test(resolved) ? G.__oxc_transpile(raw, resolved) : raw;
-    const fn = new Function("exports", "require", "module", "__filename", "__dirname", code);
-    fn(mod.exports, makeRequire(resolved), mod, resolved, nodePath.dirname(resolved));
+    runCommonJs(mod, resolved, code);
   }
-  G.require = makeRequire(proc.cwd() + "/index.js");
+
+  // The code of a CommonJS file runs as the body of one function, compiled under the file's own
+  // name, so an import() in it starts from the file's folder and an error names the file's line.
+  function runCommonJs(mod, file, code) {
+    const body = code.replace(/^#!.*/, "");
+    const wrapped = `(function (exports, require, module, __filename, __dirname) {${body}\n})`;
+    const fn = G.__eval_code(wrapped, file, false);
+    fn.call(mod.exports, mod.exports, makeRequire(file), mod, file, nodePath.dirname(file));
+  }
 
   // 12. argv[0] CLI dispatch (bun / node / js / qjs) and honest --version
   function evalSnippet(code, alias, printResult, isTs) {
@@ -1570,14 +1466,13 @@
   function runScriptFile(filePath, isTsForced) {
     const resolved = resolveFilePath(proc.cwd() + "/index.js", filePath);
     G.require = makeRequire(resolved);
+    mainFile = resolved;
     const raw = nodeFs.readFileSync(resolved, "utf8");
     const isTs = isTsForced || /\.(ts|tsx|jsx)$/.test(resolved);
     const code = isTs ? G.__oxc_transpile(raw, resolved) : raw;
     const useCjs = resolved.endsWith(".cjs") || (!resolved.endsWith(".mjs") && /\b(require\(|module\.exports|exports\.)/.test(code) && !/^\s*(import|export)\s/m.test(code));
     if (useCjs) {
-      const mod = { exports: {} };
-      const fn = new Function("exports", "require", "module", "__filename", "__dirname", code);
-      fn(mod.exports, makeRequire(resolved), mod, resolved, nodePath.dirname(resolved));
+      runCommonJs({ exports: {} }, resolved, code);
       return Promise.resolve();
     }
     return Promise.resolve(G.__eval_code(code, resolved, true));
@@ -1622,7 +1517,7 @@
     const base = nodePath.basename(argv0 || "js").replace(/\.wasm$/, "");
     return ["bun", "node", "js", "qjs"].includes(base) ? base : "js";
   }
-  let sessionAlias = aliasOf(proc.argv[0]);
+  let sessionAlias = "js";
 
   // A static import cannot run in a script. The parser's own message names a token; this one
   // says what to write instead.
@@ -1682,13 +1577,13 @@
     return state.ok ? 0 : 1;
   };
 
-  // The first turn of a session started from a snapshot, after it entered its working directory:
-  // its own arguments and environment, the name it was opened by, a fresh seed for Math.random,
-  // the clock's origin, and the tool list asked again, since this session's caller may serve
-  // other tools.
-  G.__wasiverse_resume = function __wasiverse_resume(argv) {
-    seedMathRandom();
-    resumeClock();
+  // The start of every call, after it entered its working directory: its own arguments and
+  // environment, the name it was opened by, a seed for Math.random from its own random bytes, the
+  // clock's origin, and the tool list asked again, since this call's caller may serve other tools.
+  // `fresh` is false in a session started from a snapshot, whose clock goes on.
+  G.__wasiverse_resume = function __wasiverse_resume(argv, fresh) {
+    G.__seed_math_random();
+    resumeClock(fresh);
     sessionAlias = aliasOf(argv[0]);
     proc.argv = argv.slice();
     G.__raw_argv = argv.slice();

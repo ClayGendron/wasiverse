@@ -1,0 +1,19 @@
+diff --git a/pdfminer/image.py b/pdfminer/image.py
+index f43e08d..c277962 100644
+--- a/pdfminer/image.py
++++ b/pdfminer/image.py
+@@ -315,10 +315,10 @@ class ImageWriter:
+         stem = self._sanitize_name(image.name)
+         ext = self._sanitize_ext(ext)
+         name = stem + ext
+-        path = self._path_in_outdir(name)
+         img_index = 0
+-        while os.path.exists(path):
++        # A PDF can give many images one name, so a name that is taken costs one
++        # look at the disk, and only the name that is used is resolved.
++        while os.path.exists(os.path.join(self.outdir, name)):
+             name = f"{stem}.{img_index}{ext}"
+-            path = self._path_in_outdir(name)
+             img_index += 1
+-        return name, path
++        return name, self._path_in_outdir(name)

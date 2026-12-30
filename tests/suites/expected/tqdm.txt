@@ -8,7 +8,7 @@ tests/tests_asyncio.py::test_gather_exceptions
 tests/tests_asyncio.py::test_generators
 tests/tests_asyncio.py::test_nested
 tests/tests_asyncio.py::test_range
-tests/tests_contrib.py::test_map[tqdm_kwargs0]
+tests/tests_pandas.py::test_pandas_deprecation
 tests/tests_pandas.py::test_pandas_rolling_expanding
 tests/tests_synchronisation.py::test_threadpool
 
@@ -39,7 +39,6 @@ tests/tests_main.py::test_main_misc_options
 tests/tests_notebook.py::test_notebook_disabled_description
 tests/tests_pandas.py::test_pandas_apply_args_deprecation
 tests/tests_pandas.py::test_pandas_data_frame
-tests/tests_pandas.py::test_pandas_deprecation
 tests/tests_pandas.py::test_pandas_groupby_apply
 tests/tests_pandas.py::test_pandas_leave
 tests/tests_pandas.py::test_pandas_series
@@ -152,7 +151,6 @@ tests/tests_main.py::test_main_misc_options
 tests/tests_notebook.py::test_notebook_disabled_description
 tests/tests_pandas.py::test_pandas_apply_args_deprecation
 tests/tests_pandas.py::test_pandas_data_frame
-tests/tests_pandas.py::test_pandas_deprecation
 tests/tests_pandas.py::test_pandas_groupby_apply
 tests/tests_pandas.py::test_pandas_leave
 tests/tests_pandas.py::test_pandas_series

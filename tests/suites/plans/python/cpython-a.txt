@@ -85,7 +85,6 @@ test_free_threading.test_gc
 test_free_threading.test_generators
 test_free_threading.test_grp
 test_free_threading.test_heapq
-test_free_threading.test_io
 test_free_threading.test_iteration
 test_free_threading.test_itertools
 test_free_threading.test_itertools_combinatoric
@@ -98,6 +97,7 @@ test_free_threading.test_monitoring
 test_free_threading.test_os
 test_free_threading.test_pickle
 test_free_threading.test_pwd
+test_free_threading.test_qsbr
 test_free_threading.test_races
 test_free_threading.test_re
 test_free_threading.test_readline

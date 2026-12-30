@@ -3,7 +3,7 @@
 Wasiverse reads each tool request, checks it against the tool's schema and the run's limits,
 answers `list`, decides whether a call may start, and keeps the record. It hands this module each
 call that passes: first to the gate, then to the tool. Each runs as the caller's Python callable,
-on a thread of its own or on the caller's event loop, for as long as wasiverse's
+on the run's tool thread or on the caller's event loop, for as long as wasiverse's
 `wait_limit()` allows. A call still running then is answered timed out or cancelled, left to
 finish, and reported to wasiverse's `running_calls()` when it does.
 """
@@ -11,10 +11,13 @@ finish, and reported to wasiverse's `running_calls()` when it does.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextvars
 import inspect
 import json
+import queue
 import threading
+import weakref
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -110,6 +113,20 @@ class _Outcome:
         getattr(run, self.method)(*self.args)
 
 
+class _Left(_Outcome):
+    """A gate or a tool raised an exception that ends a program, `KeyboardInterrupt` or
+    `SystemExit`. It is no answer: the caller's own call raises it, and the run ends there."""
+
+    __slots__ = ("raised",)
+
+    def __init__(self, raised: BaseException) -> None:
+        super().__init__("")
+        self.raised = raised
+
+    def answer(self, run: Any) -> None:
+        raise self.raised
+
+
 def _gate_outcome(verdict: Any) -> _Outcome:
     if verdict is None or verdict is True:
         return _Outcome("answer_gate", True)
@@ -122,6 +139,8 @@ def _gate_outcome(verdict: Any) -> _Outcome:
 def _gate_raised(e: BaseException) -> _Outcome:
     from wasiverse.tools import ToolError
 
+    if isinstance(e, (KeyboardInterrupt, SystemExit)):
+        return _Left(e)
     if isinstance(e, ToolError):
         try:
             return _Outcome("answer_gate", False, _text(e))
@@ -133,6 +152,8 @@ def _gate_raised(e: BaseException) -> _Outcome:
 def _tool_raised(e: BaseException) -> _Outcome:
     from wasiverse.tools import ToolDenied, ToolError
 
+    if isinstance(e, (KeyboardInterrupt, SystemExit)):
+        return _Left(e)
     if isinstance(e, ToolError):
         denied = isinstance(e, ToolDenied)
         try:
@@ -232,44 +253,109 @@ class _ToolLoop:
             pass
 
 
+class _ToolThread:
+    """The thread that runs the calls of one run or turn, one after another. To start a thread
+    takes longer than all else a short call does."""
+
+    def __init__(self) -> None:
+        self._calls: collections.deque[Callable[[], None] | None] = collections.deque()
+        self._more: queue.SimpleQueue[object] = queue.SimpleQueue()
+        # A signal's handler can keep the owner from closing this. The thread is woken then too,
+        # as the owner lets go, with no Python code that a handler could raise in.
+        me = weakref.ref(self, self._more.put)
+        thread = threading.Thread(
+            target=self._serve,
+            args=(me, self._calls, self._more),
+            name="wasiverse-tool-call",
+            daemon=True,
+        )
+        thread.start()
+
+    @staticmethod
+    def _serve(
+        me: Callable[[], object],
+        calls: collections.deque[Callable[[], None] | None],
+        more: queue.SimpleQueue[object],
+    ) -> None:
+        """Run each call. Another thread can raise an exception in this one, as some helpers do to
+        end a tool that takes too long, and one may come only after its tool has returned. So a
+        call leaves the line once it is done, and is asked again if it was cut short."""
+        while True:
+            try:
+                while calls:
+                    call = calls[0]
+                    if call is None:
+                        return
+                    call()
+                    del call  # and what it holds, before the wait for the next one
+                    calls.popleft()
+                if me() is None:
+                    return
+                more.get()
+            except BaseException:
+                pass
+
+    def run(self, call: Callable[[], None]) -> None:
+        self._calls.append(call)
+        self._more.put(None)
+
+    def holds(self, call: Callable[[], None]) -> bool:
+        """Whether `call` waits or runs."""
+        return call in self._calls
+
+    def close(self) -> None:
+        """End the thread once the call it runs has ended, without waiting for either."""
+        self._calls.append(None)
+        self._more.put(None)
+
+
 class _Call:
-    """One gate or tool call on a thread of its own, in a copy of the caller's context. A call
-    the run stops waiting for is abandoned: its thread runs to its end, its result is dropped,
-    and wasiverse hears when it ends."""
+    """One gate or tool call on the run's tool thread, in a copy of the caller's context. A call
+    the run stops waiting for is abandoned: it keeps the thread and runs to its end, its result
+    is dropped, and wasiverse hears when it ends."""
 
     def __init__(self, running: Any) -> None:
         self._running = running
         self._lock = threading.Lock()
         self.filled = threading.Event()
         self.outcome: _Outcome | None = None
+        self.began = False
         self.finished = False
         self.abandoned = False
         self.task: Any = None  # the task an awaitable runs as, on the tool loop
         self.loop: Any = None
 
-    def start(self, work: Callable[[], _Outcome]) -> None:
+    def start(self, work: Callable[[], _Outcome], thread: _ToolThread) -> None:
         context = contextvars.copy_context()
 
         def target() -> None:
-            try:
+            # Asked again after it was cut short, it does what is left, and runs no tool twice.
+            if not self.began:
+                self.began = True
                 try:
                     self.outcome = context.run(work)
                 except BaseException as e:
                     self.outcome = _Outcome("answer_tool_failed", False, None, _described(e))
-                self.filled.set()
-            finally:
-                with self._lock:
-                    self.finished = True
-                    if self.abandoned:
-                        self._running.ended()
-                process().adjust_tool_threads(-1)
+            if self.outcome is None:
+                self.outcome = _Outcome("answer_tool_failed", False, None, "it was interrupted")
+            self.filled.set()
+            with self._lock:
+                if self.finished:
+                    return
+                self.finished = True
+                if self.abandoned:
+                    self._running.ended()
+            process().adjust_tool_threads(-1)
 
         process().adjust_tool_threads(1)
-        thread = threading.Thread(target=target, name="wasiverse-tool-call", daemon=True)
         try:
-            thread.start()
+            thread.run(target)
         except BaseException:
-            process().adjust_tool_threads(-1)
+            # A signal's handler raised, and the thread may have the call all the same. A tool that
+            # has not begun is not run, and what is left of the call counts its end.
+            self.began = True
+            if not thread.holds(target) and not self.finished:
+                process().adjust_tool_threads(-1)
             raise
 
     def abandon(self, run: Any, answer: str) -> bool:
@@ -316,11 +402,14 @@ class DoorTools:
         self._cancelled = threading.Event()
         self._owns_loop = tool_loop is None
         self._loop = _ToolLoop() if tool_loop is None else tool_loop
+        self._thread: _ToolThread | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
 
     def close(self) -> None:
-        """Stop the calls waiting and end a tool loop of the run's own. Never raises."""
+        """Stop the calls waiting, and end the tool thread and a tool loop of the run's own.
+        Never raises."""
         self._cancelled.set()
+        self._leave_the_thread()
         if self._owns_loop:
             self._loop.close()
         for task in list(self._tasks):
@@ -332,6 +421,24 @@ class DoorTools:
     def cancel(self) -> None:
         """Answer the call that waits, and any after it, as cancelled. Never raises."""
         self._cancelled.set()
+
+    def _start(self, call: _Call, work: Callable[[], _Outcome]) -> None:
+        if self._thread is None:
+            self._thread = _ToolThread()
+        call.start(work, self._thread)
+
+    def _abandon(self, call: _Call, run: Any, answer: str) -> bool:
+        """Leave `call` running, and the thread to it: the next call gets another."""
+        try:
+            return call.abandon(run, answer)
+        finally:
+            if call.abandoned:
+                self._leave_the_thread()
+
+    def _leave_the_thread(self) -> None:
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.close()
 
     def _is_cancelled(self) -> bool:
         return self._cancelled.is_set() or (self._parent is not None and self._parent.is_set())
@@ -369,7 +476,7 @@ class DoorTools:
         return self._running
 
     def answer_sync(self, run: Any, event: Mapping[str, Any]) -> None:
-        """Run the event's gate or tool on a thread of its own and answer it, or answer it
+        """Run the event's gate or tool on the run's tool thread and answer it, or answer it
         timed out or cancelled once the run stops waiting."""
         self._calls_of(run)
         work = self._work(event)
@@ -392,8 +499,8 @@ class DoorTools:
             return valued(value)
 
         try:
-            call.start(body)
-        except BaseException as e:
+            self._start(call, body)
+        except Exception as e:
             _tool_failed_to_start(run, event, e)
             return
         while True:
@@ -401,11 +508,11 @@ class DoorTools:
             if call.filled.wait(pause):
                 break
             if self._is_cancelled():
-                if call.abandon(run, "answer_cancelled"):
+                if self._abandon(call, run, "answer_cancelled"):
                     return
                 break
             if until is not None and clock() >= until:
-                if call.abandon(run, "answer_timeout"):
+                if self._abandon(call, run, "answer_timeout"):
                     return
                 break
         assert call.outcome is not None
@@ -413,7 +520,7 @@ class DoorTools:
 
     async def answer_async(self, run: Any, event: Mapping[str, Any]) -> None:
         """Answer the event: an async gate or tool as a task on the caller's loop, any other
-        on a thread of its own, each within the wait wasiverse allows."""
+        on the run's tool thread, each within the wait wasiverse allows."""
         self._calls_of(run)
         work = self._work(event)
         if isinstance(work, _Outcome):
@@ -506,18 +613,18 @@ class DoorTools:
 
         limit = run.wait_limit()
         try:
-            call.start(body)
-        except BaseException as e:
+            self._start(call, body)
+        except Exception as e:
             _tool_failed_to_start(run, event, e)
             return
         try:
             how = await self._awaited(filled, limit)
         except asyncio.CancelledError:
-            call.abandon(run, "answer_cancelled")
+            self._abandon(call, run, "answer_cancelled")
             raise
         # The thread wakes the loop just before it records its outcome: a woken loop has its
         # answer coming, and waits the moment for it rather than calling the call timed out.
-        if how is None or call.filled.wait(0) or not call.abandon(run, how):
+        if how is None or call.filled.wait(0) or not self._abandon(call, run, how):
             call.filled.wait()
             assert call.outcome is not None
             call.outcome.answer(run)
@@ -528,7 +635,7 @@ def _set_once(future: asyncio.Future[None]) -> None:
         future.set_result(None)
 
 
-def _tool_failed_to_start(run: Any, event: Mapping[str, Any], e: BaseException) -> None:
+def _tool_failed_to_start(run: Any, event: Mapping[str, Any], e: Exception) -> None:
     """A thread that could not start (the system's limit): the gate fails closed, the tool
     fails as an internal error, each with the reason kept in the record."""
     if event["kind"] == "gate":

@@ -28,14 +28,14 @@ impl Catalog {
             .map_err(|e| Error::Store(StoreError(wasiverse_store::Error::Catalog(e))))
     }
 
-    /// The release the catalog's programs come from, such as `wasiverse-v0.1.0`.
+    /// The release of each program that names none of its own, such as `wasiverse-v0.1.0`.
     pub fn release_tag(&self) -> &str {
         &self.0.release_tag
     }
 
     /// The catalog in the file at `path`.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, Error> {
-        Self::from_toml_str(&std::fs::read_to_string(path)?)
+        Self::from_toml_str(&wasiverse_core::platform::read_file_text(path.as_ref())?)
     }
 
     pub(crate) fn from_manifest(manifest: CatalogManifest) -> Self {

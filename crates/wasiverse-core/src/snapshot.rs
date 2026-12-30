@@ -4,8 +4,11 @@
 
 use crate::error::CoreError;
 use crate::grants::check_snapshot_dir_against_writable_grants;
-use crate::platform::{open_verified_private_file, write_atomic_private_file};
+use crate::platform::{
+    is_out_of_files, open_verified_private_file, out_of_files, write_atomic_private_file,
+};
 use crate::process::process;
+use crate::snapshot_memory::SnapshotMemory;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -125,21 +128,34 @@ struct SnapshotFileHeader {
 /// shares both, since the image can be hundreds of megabytes and the origin holds its code.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    image: Arc<Vec<u8>>,
+    image: Arc<SnapshotMemory>,
     origin: Arc<SnapshotOrigin>,
 }
 
 impl Snapshot {
-    /// A snapshot just made from a program's memory, counted once in the process's
-    /// `snapshots_made`. Only the code that makes a snapshot calls this: a session's snapshot
-    /// between two turns and a snapshot made by running code once.
-    pub fn made(image: Vec<u8>, origin: SnapshotOrigin) -> Result<Self, CoreError> {
-        let snapshot = Self::from_raw(image, origin)?;
+    /// A snapshot just made from a program's memory, which it copies. Only the code that makes a
+    /// snapshot calls this: a session's snapshot between two turns and a snapshot made by running
+    /// code once. That code counts it with [`Snapshot::counted`] once the making is over. `origin`
+    /// tells where the memory it is given came from. Its digest of that memory is kept, not taken
+    /// again, since the digest of a large memory is most of the time a snapshot takes.
+    pub(crate) fn made(
+        image: &[u8],
+        origin: impl FnOnce(&[u8]) -> SnapshotOrigin,
+    ) -> Result<Self, CoreError> {
+        validate_snapshot_bytes(image)?;
+        Ok(Self {
+            origin: Arc::new(origin(image)),
+            image: Arc::new(SnapshotMemory::of(image)),
+        })
+    }
+
+    /// This snapshot, counted in the process's `snapshots_made`.
+    pub(crate) fn counted(self) -> Self {
         process()
             .stats
             .snapshots_made
             .fetch_add(1, Ordering::Relaxed);
-        Ok(snapshot)
+        self
     }
 
     /// Construct a validated snapshot from raw page-aligned linear memory bytes and its origin.
@@ -156,7 +172,7 @@ impl Snapshot {
         origin.memory_sha256 = digest;
         origin.memory_bytes = image.len();
         Ok(Self {
-            image: Arc::new(image),
+            image: Arc::new(SnapshotMemory::of(image)),
             origin: Arc::new(origin),
         })
     }
@@ -177,8 +193,8 @@ impl Snapshot {
         &self.image
     }
 
-    /// The image itself, for a start to read with no copy of its own.
-    pub fn shared_image(&self) -> Arc<Vec<u8>> {
+    /// The image itself, for a start to use with no copy of its own.
+    pub fn shared_image(&self) -> Arc<SnapshotMemory> {
         Arc::clone(&self.image)
     }
 
@@ -285,7 +301,13 @@ impl Snapshot {
         })?;
         let _guard = check_snapshot_dir_against_writable_grants(parent)?;
         let file = open_verified_private_file(path).map_err(|e| {
-            CoreError::SnapshotMismatch(format!("refusing snapshot file '{}': {e}", path.display()))
+            let shown = path.display();
+            match is_out_of_files(&e) {
+                true => CoreError::Io(out_of_files(format!("opening '{shown}' failed"))),
+                false => {
+                    CoreError::SnapshotMismatch(format!("refusing snapshot file '{shown}': {e}"))
+                }
+            }
         })?;
         let mut reader = BufReader::new(file);
 
@@ -358,7 +380,7 @@ impl Snapshot {
             )));
         }
         Ok(Self {
-            image: Arc::new(image),
+            image: Arc::new(SnapshotMemory::of(image)),
             origin: Arc::new(header.origin),
         })
     }

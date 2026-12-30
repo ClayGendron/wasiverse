@@ -10,7 +10,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { Wasiverse, ToolError, ToolDenied, tool, Errno } from "../index.mjs";
+import { Wasiverse, Mount, ToolError, ToolDenied, tool, Errno } from "../index.mjs";
 
 export const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -348,6 +348,49 @@ export function libraryCopy(fresh) {
       for (const [key, mod] of saved) req.cache[key] = mod;
     }
   }
+}
+
+// Counts the bytes of every Buffer made from now until `stop`, by each Buffer's length.
+export function countingBuffers() {
+  const { alloc, allocUnsafe, allocUnsafeSlow, from } = Buffer;
+  const real = { alloc, allocUnsafe, allocUnsafeSlow, from };
+  const counter = { made: 0, stop: () => Object.assign(Buffer, real) };
+  for (const [name, make] of Object.entries(real)) {
+    Buffer[name] = (...args) => {
+      const out = make.apply(Buffer, args);
+      counter.made += out.length;
+      return out;
+    };
+  }
+  return counter;
+}
+
+// A mount served by path, driven by the requests the engine sends, with no program and no addon,
+// so a test sees what a provider holds after each one.
+export function drivenMount(provider, limit = 64 << 20) {
+  const { prepareMounts } = createRequire(import.meta.url)("../lib/mounts.cjs");
+  const { served, budget } = prepareMounts([new Mount(provider, "/m", { writable: true })]);
+  budget.limitBytes = limit;
+  const adapter = served.get("/m");
+  const call = (req) => adapter.dispatchSync(req);
+  return {
+    adapter,
+    budget,
+    call,
+    open(p, flags = {}) {
+      const access = "ReadWrite";
+      const r = call({ Open: { mount_id: 1, path: p, folder_only: false, follow_symlinks: true, open_flags: flags, access, fd_flags: {} } });
+      assert.ok(r.Opened, JSON.stringify(r));
+      return r.Opened.handle;
+    },
+    write: (h, data, at) =>
+      call({ Write: { mount_id: 1, handle: h, target: at === undefined ? "Append" : { At: at }, data: Buffer.from(data) } }),
+    read: (h, offset = 0, n = 1 << 20) =>
+      Buffer.from(call({ ReadAt: { mount_id: 1, handle: h, offset, max_bytes: n } }).Bytes),
+    size: (h, size) => call({ SetSize: { mount_id: 1, handle: h, size } }),
+    sync: (h) => call({ Sync: { mount_id: 1, handle: h, data_only: false } }),
+    close: (h, commit = true) => call({ Close: { mount_id: 1, handle: h, commit } }),
+  };
 }
 
 // `promise`, or a failure named `what` once the backstop passes first; the backstop fails the

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
+import ctypes
 import subprocess
 import sys
 import threading
@@ -77,13 +79,100 @@ def test_a_tool_timeout_ends_the_call_not_the_run(
     assert len(threads) == 1 and not threads[0].is_alive()
 
 
+SEEN = contextvars.ContextVar("SEEN", default=False)
+
+IN_TURN = """
+from host import tools
+for name in ("first", "second", "slow", "third"):
+    try:
+        getattr(tools, name)()
+    except TimeoutError:
+        pass
+"""
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_runs_calls_share_a_thread_until_one_is_left_running(
+    artifacts_ready: Path, release: threading.Event, asynchronous: bool
+) -> None:
+    """A run's calls follow one another on one thread, each in its own copy of the caller's
+    context. A call the run stops waiting for keeps the thread, the next call gets another, and
+    each thread ends with its last call or with the run."""
+    threads: list[threading.Thread] = []
+    seen: list[bool] = []
+
+    def look() -> None:
+        threads.append(threading.current_thread())
+        seen.append(SEEN.get())
+        SEEN.set(True)
+
+    def slow() -> None:
+        look()
+        release.wait(BACKSTOP_S)
+
+    tools = [
+        tool(look, name="first", description="Look."),
+        tool(look, name="second", description="Look."),
+        tool(slow, name="slow", description="Stall.", timeout_s=0.05),
+        tool(look, name="third", description="Look."),
+    ]
+    if asynchronous:
+        done = asyncio.run(wasiverse.run_async("python", ["-c", IN_TURN], tools=tools))
+    else:
+        done = wasiverse.run("python", ["-c", IN_TURN], tools=tools)
+    assert done.exit_code == 0, done
+    first, second, stalled, third = threads
+    assert first is second is stalled is not third
+    assert seen == [False] * 4
+    third.join(BACKSTOP_S)
+    assert not third.is_alive() and stalled.is_alive()
+    release.set()
+    stalled.join(BACKSTOP_S)
+    assert not stalled.is_alive()
+
+
+class Late(Exception):
+    """What a helper raises in a thread whose tool took too long."""
+
+
+def test_an_exception_that_comes_after_its_tool_returned_costs_no_later_call(
+    artifacts_ready: Path,
+) -> None:
+    """A helper that ends a slow tool raises an exception in the tool's thread, and can be late.
+    The run's next call is on that thread, and is answered all the same."""
+    helpers: list[threading.Timer] = []
+
+    @tool
+    def first() -> int:
+        """Return before the helper acts."""
+        thread = ctypes.c_ulong(threading.get_ident())
+        late = threading.Timer(
+            0.05, ctypes.pythonapi.PyThreadState_SetAsyncExc, (thread, ctypes.py_object(Late))
+        )
+        helpers.append(late)
+        late.start()
+        return 1
+
+    @tool
+    def second() -> int:
+        """Wait for the helper, and return."""
+        return 2
+
+    code = (
+        "import time\nfrom host import tools\n"
+        "print(tools.first())\ntime.sleep(0.3)\nprint(tools.second())"
+    )
+    done = wasiverse.run("python", ["-c", code], tools=[first, second], timeout_s=20)
+    assert (done.exit_code, done.stdout) == (0, b"1\n2\n"), done
+    assert not helpers[0].is_alive()
+
+
 def test_a_tool_blocking_past_the_runs_deadline_is_answered(
     artifacts_ready: Path, release: threading.Event
 ) -> None:
     """A tool with no timeout of its own blocks past the run's 3 s limit: the program's call
-    is answered `timeout` before the limit, so `run` returns while the tool still blocks. How
-    the program then ends is not asserted: it may finish within the time left. Takes about
-    4 s."""
+    is answered `timeout` before the limit, so `run` returns while the tool still blocks. The
+    program ends by itself in the time left, or the limit stops it. Takes about 4 s."""
 
     @tool
     def block() -> int:
@@ -95,6 +184,10 @@ def test_a_tool_blocking_past_the_runs_deadline_is_answered(
         "python", ["-c", "from host import tools\ntools.block()\n"], tools=[block], timeout_s=3
     )
     assert not release.is_set()
+    if done.stopped is None:
+        assert done.exit_code == 1 and b"ToolTimeout: block timed out" in done.stderr, done
+    else:
+        assert done.stopped == "timeout", done
     assert done.tools is not None
     last = done.tools.outcomes[-1]
     assert (last.tool, last.outcome, last.abandoned) == ("block", "timeout", True), last

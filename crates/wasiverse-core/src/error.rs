@@ -81,6 +81,9 @@ pub enum CoreError {
     },
     #[error("the program lacks the export `{0}`")]
     MissingExport(String),
+    /// The caller's code that serves a mount panicked as it answered a call.
+    #[error("the provider of the mount at {mount} panicked: {said}")]
+    MountPanicked { mount: String, said: String },
     #[error("step machine protocol violation: {0}")]
     ProtocolViolation(String),
     #[error("session has ended: {reason}")]
@@ -93,8 +96,8 @@ pub enum CoreError {
     InvalidCwd(String),
     #[error("snapshot mismatch: {0}")]
     SnapshotMismatch(String),
-    /// A WebAssembly file of the caller's own over a compile limit, refused before it was
-    /// compiled. Its message names the limit.
+    /// A WebAssembly file of the caller's own, or of a catalog of the caller's own, over a compile
+    /// limit, refused before it was compiled. Its message names the limit.
     #[error("{0}")]
     OverCompileLimit(String),
     /// A snapshot, or a part of its file, over a size limit: the memory limit a start was given,
@@ -120,4 +123,16 @@ pub enum CoreError {
     Wasmtime(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// The error for `wasm`, whose compile failed with `why`, in words that begin with `what`. The
+/// compiler's own words show the first bytes of a file that is no module at all. A caller may have
+/// named any file of the host's, and the words may reach someone else, so they leave the bytes out.
+#[cfg(feature = "cranelift")]
+pub(crate) fn not_compiled(what: &str, wasm: &[u8], why: &wasmtime::Error) -> CoreError {
+    if wasm.starts_with(b"\0asm") {
+        CoreError::Wasmtime(format!("{what}: {why:#}"))
+    } else {
+        CoreError::Wasmtime(format!("{what}: it is not a WebAssembly module"))
+    }
 }

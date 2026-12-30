@@ -3680,14 +3680,14 @@ def chosen_patch_errors(top: str, names: Iterable[str]) -> list[str]:
 # The environment a pure wheel's requirement markers are read in: the guest's CPython on wasi.
 GUEST_MARKERS = {
     "implementation_name": "cpython",
-    "implementation_version": "3.15.2",
+    "implementation_version": "3.15.3",
     "os_name": "posix",
     "platform_machine": "wasm32",
     "platform_python_implementation": "CPython",
     "platform_release": "",
     "platform_system": "",
     "platform_version": "",
-    "python_full_version": "3.15.2",
+    "python_full_version": "3.15.3",
     "python_version": "3.15",
     "sys_platform": "wasi",
     "extra": "",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import tracemalloc
 import typing
 from collections.abc import Awaitable
 from pathlib import Path
@@ -816,6 +817,85 @@ def test_a_handle_provider_that_answers_rightly_is_answered(artifacts_ready: Pat
     assert provider.files["/r"] == b"r"
 
 
+# The most bytes a file holds, and so the largest size and the largest offset.
+LARGEST = 2**63 - 1
+
+
+class _Asked(_RenamingHandles):
+    """A handle provider that keeps each offset and size it is asked for, and holds no bytes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[tuple[str, int]] = []
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        self.asked.append(("read_at", offset))
+        return b""
+
+    def write(self, handle: int, data: bytes, *, offset: Any = None, append: bool = False) -> int:
+        self.asked.append(("write", offset + len(data)))
+        return len(data)
+
+    def set_size(self, handle: int, size: int) -> None:
+        self.asked.append(("set_size", size))
+
+
+def test_a_handle_provider_is_asked_nothing_past_the_largest_file(artifacts_ready: Path) -> None:
+    """A write that would end past the largest file is EFBIG, as on Linux, and reaches no
+    provider, by its offset or after a seek. One that ends at the last byte does."""
+    provider = _Asked()
+    code = f"""
+import errno, os
+fd = os.open("/m/f", os.O_RDWR | os.O_CREAT)
+
+def past(call, *args):
+    try:
+        call(*args)
+    except OSError as e:
+        print(errno.errorcode[e.errno])
+    else:
+        print("taken")
+
+past(os.pwrite, fd, b"ab", {LARGEST - 1})
+os.lseek(fd, {LARGEST}, 0)
+past(os.write, fd, b"a")
+print(os.pwrite(fd, b"a", {LARGEST - 1}))
+os.ftruncate(fd, {LARGEST})
+os.close(fd)
+"""
+    done = wasiverse.run(
+        "python", ["-c", code], mounts=[wasiverse.Mount(provider, "/m", writable=True)]
+    )
+    assert done.stderr == b"", done.stderr.decode()
+    assert done.stdout.decode().split() == ["EFBIG", "EFBIG", "1"]
+    assert provider.asked == [("write", LARGEST), ("set_size", LARGEST)]
+    assert done.files.faults == ()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_request_past_the_largest_file_is_answered_with_no_provider(asynchronous: bool) -> None:
+    """A WebAssembly file may name any offset or size of 64 bits. One past the largest file is
+    answered here: a read finds the file's end, and a write and a change of size are EFBIG."""
+    from wasiverse import _mounts
+
+    provider = _Asked()
+    adapter = _mounts._HandleMountAdapter(wasiverse.Mount(provider, "/m", writable=True))
+
+    def answer(**request: Any) -> dict[str, Any]:
+        if asynchronous:
+            return asyncio.run(adapter.handle_async(1, request))
+        return adapter.handle_sync(1, request)
+
+    for offset in (LARGEST + 1, 2**64 - 1):
+        reply = answer(op="read_at", handle=3, offset=offset, max_bytes=4)
+        assert (reply["reply"], reply["data"]) == ("bytes", b"")
+        reply = answer(op="write", handle=3, data=b"", offset=offset, append=False)
+        assert (reply["errno"], reply["is_fault"]) == (int(wasiverse.Errno.EFBIG), False)
+        reply = answer(op="set_size", handle=3, size=offset)
+        assert (reply["errno"], reply["is_fault"]) == (int(wasiverse.Errno.EFBIG), False)
+    assert provider.asked == []
+
+
 # The record keeps a fault's first 200 characters.
 RECORD = 200
 _LONG = "L" * 300
@@ -908,7 +988,9 @@ def test_a_handle_providers_open_listing_and_count_of_the_wrong_shape_say_what_c
     assert reply["message"] == f"{op}: {reason}"
     for good in ([3, wasiverse.Stat("file")], (3, wasiverse.Stat("file"))):
         assert adapter._encode_result(1, "open", "/a", good, {})["handle"] == 3
-    page = adapter._encode_result(1, "readdir_page", "/d", (iter([["a", "file"]]), "c"), {})
+    page = adapter._encode_result(
+        1, "readdir_page", "/d", (iter([["a", "file"]]), "c"), {"handle": 3}
+    )
     assert [entry[:2] for entry in page["entries"]] == [("a", "file")]
 
 
@@ -1075,6 +1157,54 @@ def test_missing_host_root_overlap_and_atomic_validation(
     raises_both(ValueError, "overlap", minimal_wasm, root=bad_nested)
     assert not bad_nested.exists()
     assert not missing_cache.exists()
+
+
+HAND_OVER_MIB = 24
+HANDS_OVER_A_BIG_FILE = (
+    "import os\n"
+    "f = open('/m/big', 'r+b')\n"
+    "f.seek(5)\n"
+    "f.write(b'new')\n"
+    "f.flush()\n"
+    "os.fsync(f.fileno())\n"
+    "f.write(b'er')\n"
+    "f.close()\n"
+)
+
+
+def test_a_file_handed_over_is_held_once(artifacts_ready: Path) -> None:
+    """The bytes of an open file, and the bytes its provider's `write` is given, are one copy,
+    so a run holds no more than its staged bytes as it hands a file over, at a sync as at a
+    close. The provider still gets `bytes` of its own, which no later write changes."""
+    size = HAND_OVER_MIB << 20
+    held: list[int] = []
+
+    class Measures(MemoryProvider):
+        def read(self, path: str) -> bytes | wasiverse.Errno:
+            return bytes(size)
+
+        def write(self, path: str, data: bytes) -> wasiverse.Errno | None:
+            held.append(tracemalloc.get_traced_memory()[0] - before)
+            assert type(data) is bytes
+            kept.append((len(data), data[:12]))
+            return None
+
+    kept: list[tuple[int, bytes]] = []
+    provider = Measures({"/big": b"x"})
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        done = wasiverse.run(
+            "python",
+            ["-c", HANDS_OVER_A_BIG_FILE],
+            mounts=[wasiverse.Mount(provider, "/m", writable=True)],
+        )
+    finally:
+        tracemalloc.stop()
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    head = b"\0" * 5
+    assert kept == [(size, head + b"new" + b"\0" * 4), (size, head + b"newer" + b"\0" * 2)]
+    assert max(held) < size * 1.3, [n / size for n in held]
 
 
 def test_the_staged_bytes_bound_is_the_front_doors() -> None:

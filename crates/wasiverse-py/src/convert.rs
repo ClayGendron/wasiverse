@@ -11,7 +11,7 @@ use wasiverse::{
 };
 
 /// A file operation under a mount Python serves, as the dict its mount reads.
-pub fn host_request_to_py(py: Python<'_>, req: FsRequest) -> PyResult<PyObject> {
+pub fn host_request_to_py(py: Python<'_>, req: FsRequest) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("kind", "fs")?;
     populate_fs_request(py, &d, req)?;
@@ -283,14 +283,14 @@ pub(crate) fn parse_fs_reply(d: &Bound<'_, PyDict>) -> PyResult<Result<FsReply, 
             let st_obj = d
                 .get_item("stat")?
                 .ok_or_else(|| PyValueError::new_err("missing 'stat' in fs reply"))?;
-            FsReply::Stat(parse_file_stat(st_obj.downcast::<PyDict>()?)?)
+            FsReply::Stat(parse_file_stat(st_obj.cast::<PyDict>()?)?)
         }
         "opened" => {
             let handle: u64 = req_val(d, "handle")?;
             let st_obj = d
                 .get_item("stat")?
                 .ok_or_else(|| PyValueError::new_err("missing 'stat' in opened fs reply"))?;
-            let stat = parse_file_stat(st_obj.downcast::<PyDict>()?)?;
+            let stat = parse_file_stat(st_obj.cast::<PyDict>()?)?;
             FsReply::Opened(OpenedHandle::new(handle, stat))
         }
         "dir_page" => {
@@ -334,7 +334,7 @@ fn str_to_file_type(s: &str) -> FileType {
     }
 }
 
-pub fn file_record_to_py(py: Python<'_>, rec: FileRecord) -> PyResult<PyObject> {
+pub fn file_record_to_py(py: Python<'_>, rec: FileRecord) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     let calls = PyDict::new(py);
     for (k, v) in rec.calls {
@@ -356,7 +356,7 @@ pub fn file_record_to_py(py: Python<'_>, rec: FileRecord) -> PyResult<PyObject> 
     Ok(d.into_any().unbind())
 }
 
-pub fn origin_to_py(py: Python<'_>, o: &SnapshotOrigin) -> PyResult<PyObject> {
+pub fn origin_to_py(py: Python<'_>, o: &SnapshotOrigin) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("program", &o.program)?;
     d.set_item("code", &o.code)?;
@@ -376,18 +376,22 @@ pub fn origin_to_py(py: Python<'_>, o: &SnapshotOrigin) -> PyResult<PyObject> {
     Ok(d.into_any().unbind())
 }
 
-fn get_opt<'py, T: FromPyObject<'py>>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<T>> {
+fn get_opt<'py, T: FromPyObjectOwned<'py>>(
+    d: &Bound<'py, PyDict>,
+    key: &str,
+) -> PyResult<Option<T>> {
     match d.get_item(key)? {
         None => Ok(None),
         Some(v) if v.is_none() => Ok(None),
-        Some(v) => v.extract::<T>().map(Some),
+        Some(v) => v.extract::<T>().map(Some).map_err(Into::into),
     }
 }
 
-fn req_val<'py, T: FromPyObject<'py>>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<T> {
+fn req_val<'py, T: FromPyObjectOwned<'py>>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<T> {
     d.get_item(key)?
         .ok_or_else(|| PyValueError::new_err(format!("missing required key '{key}'")))?
         .extract::<T>()
+        .map_err(Into::into)
 }
 
 fn req_str(d: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {

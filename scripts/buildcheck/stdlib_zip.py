@@ -27,6 +27,7 @@ REQUIRED = (
     "encodings/__init__.pyc",
     "encodings/utf_8.pyc",
     "host/__init__.pyc",
+    "host/_calls.pyc",
     "host/display.pyc",
     "host/figures.pyc",
     "host/tools.pyc",

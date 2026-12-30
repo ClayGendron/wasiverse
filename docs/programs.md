@@ -4,13 +4,13 @@ wasiverse ships nine programs. Each is a command-line tool you may know, compile
 
 | Program | Also answers to | What it is | Version | License |
 |---|---|---|---|---|
-| `python` | `python3` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | PSF-2.0 and the packages' own |
+| `python` | `python3` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.3 | PSF-2.0 and the packages' own |
 | `js` | `node`, `bun`, `qjs` | JavaScript and TypeScript on QuickJS-ng, with SQLite | 0.1.0 | MIT, Apache-2.0, and public domain |
 | `perl` | | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | Artistic-1.0-Perl and Apache-2.0 |
 | `jq` | `jaq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | MIT |
 | `awk` | | POSIX AWK with CSV, from onetrueawk | 20261106 | Lucent and MIT |
 | `utils` | 16 command names | 16 POSIX text and file utilities in one program | 0.1.0 | Apache-2.0 |
-| `sqlite3` | | The SQLite shell | 3.54.1 | Public domain |
+| `sqlite3` | | The SQLite shell | 3.55.0 | Public domain |
 | `rg` | `ripgrep` | ripgrep, a fast text search | 16.0.0 | MIT or Unlicense |
 | `sed` | | FreeBSD's sed | 14.2.0 | BSD-3-Clause |
 
@@ -26,7 +26,7 @@ Three programs, `python`, `js`, and `perl`, keep an interpreter alive across cal
 
 ## Python
 
-`python` is CPython 3.15.2 with its standard library and 90 packages. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program. Use it for data work, calculation, charts, and documents. It starts from a snapshot, the program's memory saved after the interpreter has started. Each run begins there and skips the start-up work.
+`python` is CPython 3.15.3 with its standard library and 90 packages. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program. Use it for data work, calculation, charts, and documents. It starts from a snapshot, the program's memory saved after the interpreter has started. Each run begins there and skips the start-up work.
 
 It differs from CPython on your machine in a few ways, such as one thread and no sockets. [How Python Differs Here](python-packages.md#how-python-differs-here) lists them.
 
@@ -34,7 +34,7 @@ It differs from CPython on your machine in a few ways, such as one thread and no
 
 ## JavaScript
 
-`js` runs JavaScript and TypeScript on QuickJS-ng 0.18.0. It transpiles TypeScript and JSX with OXC before it runs them, and it includes SQLite 3.54.1. It also answers to `node`, `bun`, and `qjs`. Use it when a model writes JavaScript or TypeScript more readily than Python, or for JSON-heavy work.
+`js` runs JavaScript and TypeScript on QuickJS-ng 0.18.0. It transpiles TypeScript and JSX with OXC before it runs them, and it includes SQLite 3.55.0. It also answers to `node`, `bun`, and `qjs`. Use it when a model writes JavaScript or TypeScript more readily than Python, or for JSON-heavy work.
 
 It is not Node.js, V8, or Bun. It provides a curated set of their interfaces.
 
@@ -55,6 +55,7 @@ A turn's exit status follows Node's rules.
 - `process.exitCode` set in a turn is that turn's status.
 - A timer that throws prints its error and gives the turn status 1. The turn's other timers still run.
 - `process.exit(n)` ends the session.
+- A `let`, `const`, or `class` name an earlier turn declared cannot be declared again, and the turn fails with `redeclaration of 'x'`. To run one script many times in a session, put it in a function, as in `(() => { … })()`.
 - A top-level `await` that never settles ends the session too, with status 13.
 
 A turn reads its own standard input with `require("fs").readFileSync(0, "utf8")` or `process.stdin.readAllSync()`.
@@ -91,9 +92,9 @@ It is not GNU gawk. It has no `gensub`, `strftime`, `systime`, `asort`, `BEGINFI
 
 ## sqlite3
 
-`sqlite3` is the SQLite 3.54.1 shell, with FTS5, JSON1, R-Tree, the math functions, and `STRICT` tables. Use it to query a database file in a granted folder, or to load CSV and answer questions with SQL.
+`sqlite3` is the SQLite 3.55.0 shell, with FTS5, JSON1, R-Tree, the math functions, and `STRICT` tables. Use it to query a database file in a granted folder, or to load CSV and answer questions with SQL.
 
-It has no file locking. Two runs must not write one database at the same time. A database in a read-only folder can be read and not written. `.shell`, `.system`, and output pipes fail with a message that names the sandbox, and it cannot load extensions. There is no home folder. It reads no `~/.sqliterc` and says so on standard error.
+It has no file locking. Two runs must not write one database at the same time. A database in a read-only folder can be read and not written. A database in WAL mode does not open. `.shell`, `.system`, and output pipes fail with a message that names the sandbox, and it cannot load extensions. There is no home folder. It reads no `~/.sqliterc` and says so on standard error.
 
 ## rg
 
@@ -137,6 +138,8 @@ A program loads the files beside it by its own language's rule, through any gran
 - A name that matches two of these files is refused. Name the file with its extension instead.
 - A `.js` name does not load a `.ts` file.
 - An imported `.json` file is parsed as data, with or without `with { type: "json" }`, and a leading byte-order mark is dropped first.
+- `with { type: "text" }` imports any file as its text, and `with { type: "bytes" }` as a `Uint8Array` that cannot be changed. Any other type, and any other attribute, is refused.
+- An `import()` in code given to `eval` or `Function` resolves from the folder of the file the run was given, or from the working directory with `-e`.
 
 **Perl.** `-I <folder>`, `PERL5LIB`, and `use lib` with a path name a folder. `-I.`, `use lib '.'`, `require "./x.pl"`, and `do "./x.pl"` mean the working directory, and they need `cwd`.
 

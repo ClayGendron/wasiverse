@@ -1,0 +1,31 @@
+diff --git a/lib/matplotlib/_afm.py b/lib/matplotlib/_afm.py
+index af607b0..49f880f 100644
+--- a/lib/matplotlib/_afm.py
++++ b/lib/matplotlib/_afm.py
+@@ -28,6 +28,7 @@ being used.
+ """
+ 
+ import inspect
++import io
+ import logging
+ import re
+ from typing import BinaryIO, NamedTuple, TypedDict, cast
+@@ -379,8 +380,18 @@ class AFM:
+     def __init__(self, fh: BinaryIO):
+         """Parse the AFM file in file object *fh*."""
+         self._header = _parse_header(fh)
++        # The tables of characters and pairs are most of the file. A list of
++        # fonts needs the header alone, so they are read when first asked for.
++        self._rest = fh.read()
++
++    def __getattr__(self, name: str):
++        if name not in ('_metrics', '_metrics_by_name', '_kern', '_composite'):
++            raise AttributeError(
++                f"{type(self).__name__!r} object has no attribute {name!r}")
++        fh = io.BytesIO(self._rest)
+         self._metrics, self._metrics_by_name = _parse_char_metrics(fh)
+         self._kern, self._composite = _parse_optional(fh)
++        return self.__dict__[name]
+ 
+     def get_str_bbox_and_descent(self, s: str) -> tuple[int, int, float, int, int]:
+         """Return the string bounding box and the maximal descent."""

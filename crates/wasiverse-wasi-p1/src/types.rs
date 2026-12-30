@@ -147,6 +147,18 @@ impl Errno {
     /// The errno that matches an I/O error of the host's.
     pub fn from_io_error(err: &std::io::Error) -> Self {
         use std::io::ErrorKind;
+        // No kind stands for these. The system or the process has as many files open as it may.
+        #[cfg(unix)]
+        match err.raw_os_error() {
+            Some(libc::EMFILE) => return Self::Mfile,
+            Some(libc::ENFILE) => return Self::Nfile,
+            _ => {}
+        }
+        // ERROR_TOO_MANY_OPEN_FILES.
+        #[cfg(windows)]
+        if err.raw_os_error() == Some(4) {
+            return Self::Mfile;
+        }
         match err.kind() {
             ErrorKind::NotFound => Self::NoEnt,
             ErrorKind::PermissionDenied => Self::Acces,
@@ -527,6 +539,19 @@ impl FileRecord {
     }
 }
 
+/// Add to `record` the faults and the refused writes of `later`, a record of what the program did
+/// after it, within the limits one record has. The calls are not added: a limit on file calls
+/// counts a turn's own.
+pub fn append_failures(record: &mut FileRecord, later: FileRecord) {
+    let faults = MAX_RECORDED_FAULTS.saturating_sub(record.faults.len());
+    record.faults.extend(later.faults.into_iter().take(faults));
+    let refused = MAX_RECORDED_REFUSALS.saturating_sub(record.refused.len());
+    record
+        .refused
+        .extend(later.refused.into_iter().take(refused));
+    record.refused_total += later.refused_total;
+}
+
 /// Special trap sentinel raised internally by WASI preview1 syscalls to end execution cleanly.
 #[derive(Debug, Error)]
 pub enum WasiExit {
@@ -580,5 +605,22 @@ mod record_tests {
             long.chars().take(200).collect::<String>()
         );
         assert_eq!(record.faults[1].error, "short");
+    }
+}
+
+#[cfg(test)]
+mod errno_tests {
+    use super::*;
+
+    #[test]
+    fn no_open_file_to_spare_has_a_number_of_its_own() {
+        let of = |code| Errno::from_io_error(&std::io::Error::from_raw_os_error(code));
+        #[cfg(unix)]
+        assert_eq!(
+            [of(libc::EMFILE), of(libc::ENFILE)],
+            [Errno::Mfile, Errno::Nfile]
+        );
+        #[cfg(windows)]
+        assert_eq!(of(4), Errno::Mfile);
     }
 }

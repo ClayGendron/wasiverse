@@ -4,7 +4,7 @@ In this tutorial you run Python in a sandbox from a Rust program. You add wasive
 
 This lesson is also written for [Python](first-run.md) and [Node and Bun](first-run-node.md).
 
-You need Rust 1.97 or later and a network connection for the one download. [Install](#install) adds wasiverse with `cargo add wasiverse`. The first step downloads Python with `wv.download(&["python"])`.
+You need Rust 1.98 or later and a network connection for the one download. [Install](#install) adds wasiverse with `cargo add wasiverse`. The first step downloads Python with `wv.download(&["python"])`.
 
 ## Install
 

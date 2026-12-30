@@ -28,7 +28,7 @@ dev = [
 # since a linter release changes which lines are errors.
 release-lint = [
     "actionlint-py==1.7.12.25",
-    "pyyaml==6.0.3",
+    "pyyaml==6.0.5",
     "shellcheck-py==0.12.0.1",
 ]
 # The documentation site's builder, only for `mkdocs build`; pinned exactly, since a theme

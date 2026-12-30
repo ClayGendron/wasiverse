@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <sys/types.h>
 
+#include "wasi_pipes.h"
+
 int system(const char *cmd) {
     (void)cmd;
     fputs("sqlite3: .shell/.system is not available in the sandbox\n", stderr);

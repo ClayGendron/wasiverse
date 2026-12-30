@@ -367,7 +367,9 @@ pub fn is_name_windows_reads_otherwise(part: &str) -> bool {
         return true;
     }
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
+    // Windows compares names by its own table of cases, which reaches past ASCII. Every letter
+    // some alphabet writes as one of these in upper case is taken as that letter.
+    let upper = stem.to_uppercase();
     if matches!(
         upper.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
@@ -903,22 +905,23 @@ guest_role = "plain"
     }
 
     #[test]
-    fn embedded_manifest_release_tags_and_asset_urls_align() {
+    fn every_embedded_program_is_downloaded_from_the_release_it_names() {
         let m = CatalogManifest::embedded().expect("embedded manifest must parse");
-        assert_eq!(m.release_tag, "wasiverse-v0.1.0");
+        // Programs come from a release of wasiverse, or from a release of programs alone.
+        let is_a_release =
+            |tag: &str| tag.starts_with("wasiverse-v") || tag.starts_with("programs-");
+        assert!(is_a_release(&m.release_tag), "{}", m.release_tag);
+        assert!(!m.programs.is_empty());
         for prog in &m.programs {
+            let tag = prog.release_tag.as_deref().unwrap_or_default();
+            assert!(is_a_release(tag), "program {} names {tag:?}", prog.name);
             let guest = prog.primary_guest_file().expect("primary guest file");
-            let url = m.asset_url(prog, guest, None);
             assert_eq!(
-                prog.release_tag.as_deref(),
-                Some("wasiverse-v0.1.0"),
-                "program {} must align with unified release tag",
-                prog.name
-            );
-            assert!(
-                url.contains("/releases/download/wasiverse-v0.1.0/"),
-                "unexpected {} asset URL: {url}",
-                prog.name
+                m.asset_url(prog, guest, None),
+                format!(
+                    "https://github.com/ClayGendron/wasiverse/releases/download/{tag}/{}",
+                    guest.asset_name
+                )
             );
             if prog.name == "python" {
                 assert!(prog.file_by_role("manifest").is_some());

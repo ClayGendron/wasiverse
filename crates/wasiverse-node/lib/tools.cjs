@@ -3,6 +3,12 @@
 const {
   ERROR_CODES,
   invalid,
+  reading,
+  itemsOf,
+  isPlainArray,
+  checkWellFormed,
+  bigDigits,
+  exactNumber,
   checkMillis,
   describeError,
   own,
@@ -42,8 +48,9 @@ const TOOL_KEYS = new Set([
 // Each tool's schemas as the JSON text written when it was made.
 const schemaTexts = new WeakMap();
 
-// A schema as JSON text, refused with a code when it is too long for one string.
-const schemaText = (schema, where) => withinOneString(() => jsonText(schema, where), where);
+// A schema as JSON text, refused with a code when it cannot be read or is too long for one string.
+const schemaText = (schema, where) =>
+  withinOneString(() => reading(where, () => jsonText(schema, where)), where);
 
 // A tool a program may call: its name, its description, the schema its arguments must fit, and
 // the function that answers. `timeoutMs` bounds how long an async run waits for the function.
@@ -53,8 +60,11 @@ class Tool {
     const spec = own(given, "a tool's definition");
     const { name, description, inputSchema, fn } = spec;
     if (typeof name !== "string") throw invalid("a tool's name must be a string");
+    checkWellFormed(name, "a tool's name");
     if (typeof description !== "string") throw invalid(`${name}: description must be a string`);
-    if (!inputSchema || typeof inputSchema !== "object" || Array.isArray(inputSchema)) {
+    checkWellFormed(description, `${name}: description`);
+    const isList = reading(`${name}: inputSchema`, () => Array.isArray(inputSchema));
+    if (!inputSchema || typeof inputSchema !== "object" || isList) {
       throw invalid(`${name}: inputSchema must be an object`);
     }
     if (typeof fn !== "function") throw invalid(`${name}: fn must be a function`);
@@ -110,24 +120,34 @@ function tagShaped(value) {
   return keys.length === 1 && TAGS.includes(keys[0]) ? keys[0] : null;
 }
 
+// Refuse a key that names an object every plain object inherits, and the call fails as one the
+// tool refused. A tool that merges its arguments into an object of its own key by key, as many
+// libraries do, would follow such a key out of that object: `__proto__` to the prototype all
+// plain objects share, and `constructor` to `Object` itself, where the value under it holds keys
+// to merge. So `__proto__` is refused whatever it holds, and `constructor` where it holds an
+// object or an array. A `constructor` that is text or a number, and a `prototype` under any other
+// key, name nothing an object inherits, and are data.
+function checkKey(key, value) {
+  if (key === "__proto__") throw new ToolError("the arguments hold a key named __proto__, which is not taken");
+  if (key === "constructor" && value !== null && typeof value === "object") {
+    throw new ToolError("the arguments hold a key named constructor that holds an object, which is not taken");
+  }
+}
+
 // An argument value as JavaScript reads it: `{"$bytes": ...}` is a Buffer, `{"$bigint": ...}` a
 // BigInt, and `{"$object": ...}` the program's own object of that shape.
 //
-// A key named `__proto__` is refused, and the call fails as one the tool refused: an ordinary
-// assignment of that key, as a merge in a tool makes, changes an object's prototype, so a
-// program could reach the host's objects through it. No other key is dropped or refused.
+// Every other key is the program's own data, as it came, after `checkKey`.
 function fromWire(text) {
   return JSON.parse(text, (key, value) => {
-    if (key === "__proto__") throw new ToolError("the arguments hold a key named __proto__, which is not taken");
+    checkKey(key, value);
     switch (tagShaped(value)) {
       case "$bytes":
         return fromBase64(value.$bytes);
       case "$bigint":
         return BigInt(value.$bigint);
       case "$object":
-        if (value.$object.some((entry) => Array.isArray(entry) && entry[0] === "__proto__")) {
-          throw new ToolError("the arguments hold a key named __proto__, which is not taken");
-        }
+        for (const [k, item] of value.$object) checkKey(k, item);
         return Object.fromEntries(value.$object);
       default:
         return value;
@@ -168,15 +188,16 @@ function toWire(value) {
   const holding = new Set();
   const walk = (v, depth) => {
     if (depth > RESULT_LEVELS) throw new TypeError(`the value nests deeper than ${RESULT_LEVELS} levels`);
-    if (typeof v === "bigint") return `{"$bigint":${JSON.stringify(v.toString())}}`;
-    if (typeof v === "number" && !Number.isFinite(v)) {
-      throw new TypeError(`${v} has no JSON form`);
+    if (typeof v === "bigint") return `{"$bigint":"${bigDigits(v)}"}`;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) throw new TypeError(`${v} has no JSON form`);
+      return exactNumber(v);
     }
     if (typeof v === "function" || typeof v === "symbol") {
       throw new TypeError(`a ${typeof v} has no JSON form`);
     }
     if (v === undefined || v === null) return "null";
-    // A string, a number, or a boolean, as JSON writes the primitive, which reads no `toJSON`.
+    // A string or a boolean, as JSON writes the primitive, which reads no `toJSON`.
     if (typeof v !== "object") return JSON.stringify(v);
     if (holding.has(v)) throw new TypeError("a value that holds itself has no JSON form");
     holding.add(v);
@@ -192,8 +213,10 @@ function toWire(value) {
       return `{"$bytes":${JSON.stringify(b64)}}`;
     }
     if (Array.isArray(v)) {
+      // The length is read once, so an array that grows as it is read cannot hold the walk.
+      const length = v.length;
       const items = [];
-      for (let i = 0; i < v.length; i++) items.push(walk(Object.hasOwn(v, i) ? v[i] : undefined, depth));
+      for (let i = 0; i < length; i++) items.push(walk(Object.hasOwn(v, i) ? v[i] : undefined, depth));
       return `[${items.join(",")}]`;
     }
     const own = classToJSON(v);
@@ -229,13 +252,14 @@ function refusal(err) {
 // The tools of an options object, checked, as the native options carry them.
 function prepareTools(tools) {
   if (tools === undefined || tools === null) return { native: [], byName: new Map() };
-  if (!Array.isArray(tools)) throw invalid("tools must be an array of tool()");
+  const list = itemsOf(tools, "tools", "tools must be an array of tool()", isPlainArray);
   const byName = new Map();
-  for (const t of tools) {
-    if (!(t instanceof Tool)) throw invalid("each tool must come from tool()");
+  for (const t of list) {
+    // A tool is known by the schemas kept for it, which no object made to look like one has.
+    if (!schemaTexts.has(t)) throw invalid("each tool must come from tool()");
     byName.set(t.name, t);
   }
-  return { native: tools.map((t) => t.toNative()), byName };
+  return { native: list.map((t) => t.toNative()), byName };
 }
 
 module.exports = {

@@ -138,8 +138,8 @@ def test_a_module_the_runtime_lacks_is_looked_for_once_on_the_path(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
     """pandas looks once for its optional pyarrow, which the set lacks, and finds an entry's
-    stub, which it survives; `hashlib` looks once for `_hashlib`, and a stub of it ends the
-    program with the `AttributeError` its missing names cause."""
+    stub, which it survives; `hashlib`, imported anew, looks once for `_hashlib`, and a stub of
+    it ends the program with the `AttributeError` its missing names cause."""
     pyarrow = _folder(
         tmp_path, "pa", {"pyarrow.py": STUB.format(name="pyarrow") + "raise ImportError\n"}
     )
@@ -147,7 +147,8 @@ def test_a_module_the_runtime_lacks_is_looked_for_once_on_the_path(
     assert done.exit_code == 0, done
     assert done.stderr.decode().count("HIT pyarrow") == 1, done.stderr
     hashlib = _folder(tmp_path, "hl", {"_hashlib.py": STUB.format(name="_hashlib")})
-    done = _run(["-c", "import hashlib"], grants=[Grant(str(hashlib), "/e")], import_path=["/e"])
+    anew = "import sys; sys.modules.pop('hashlib', None); import hashlib"
+    done = _run(["-c", anew], grants=[Grant(str(hashlib), "/e")], import_path=["/e"])
     err = done.stderr.decode()
     assert done.exit_code == 1 and err.count("HIT _hashlib") == 1, done
     assert err.strip().splitlines()[-1].startswith("AttributeError"), err

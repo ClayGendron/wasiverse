@@ -17,8 +17,11 @@ mkdir -p "$B/logs/cpython"
 # cannot run its aligned-access probe, as in a cross build; wasm loads unaligned words, and FNV
 # can be flooded with colliding keys (PEP 456). The
 # build-Python gets it too, as its own default.
+# --with-pymalloc: CPython's allocator for small objects, which configure leaves out for WASI. It
+# keeps objects of one size together, so a program is faster and writes fewer of the pages that
+# every run starts from.
 env -u PYTHONPATH "$HOSTPY" Platforms/WASI build --quiet --logdir "$B/logs/cpython" -- \
-  --disable-test-modules --with-hash-algorithm=siphash13
+  --disable-test-modules --with-hash-algorithm=siphash13 --with-pymalloc
 [ -f "$W/python.wasm" ] || die "no python.wasm in $W"
 # The driver's two Pythons write bytecode into Lib/ though common.sh says not to: the
 # build-Python's own make runs it with -E, which ignores PYTHONDONTWRITEBYTECODE, and `make

@@ -58,7 +58,7 @@ RefusedAt = Literal["call", "close", "sync", "end"]
 RefusedCause = Literal["read-only", "denied", "fault", "limit", "stopped"]
 
 
-def _default_async_workers() -> int:
+def _default_async_places() -> int:
     return min(8, os.cpu_count() or 1)
 
 
@@ -252,11 +252,16 @@ class MemorySource:
                     held = data.encode("utf-8")
                 except UnicodeEncodeError:
                     raise ValueError(
-                        f"a MemorySource's file {_quoted(path)} is text with a lone surrogate, "
-                        f"which UTF-8 cannot hold"
+                        f"a MemorySource's file {_quoted(path)} is text with "
+                        f"{_not_text(data, 'which UTF-8 cannot hold')}"
                     ) from None
             elif isinstance(data, (bytes, bytearray, memoryview)):
-                held = bytes(data)
+                try:
+                    held = bytes(data)
+                except ValueError:
+                    raise ValueError(
+                        f"a MemorySource's file {_quoted(path)} is a memoryview that was released"
+                    ) from None
             else:
                 raise TypeError(
                     f"a MemorySource's file {_quoted(path)} must be bytes or text, not "
@@ -310,6 +315,18 @@ class MemorySource:
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
+def _not_text(text: str, lone: str) -> str:
+    """What the first surrogate in `text` is, for a refusal: a pair Python kept as two, a byte
+    that `os.fsdecode` or `surrogateescape` kept as one, or a lone one, of which `lone` is said."""
+    at = _LONE_SURROGATE.search(text)
+    first, second = (text[at.start()], text[at.end() : at.end() + 1]) if at else ("", "")
+    if "\ud800" <= first <= "\udbff" and "\udc00" <= second <= "\udfff":
+        return "a surrogate pair, where text holds the one character it stands for"
+    if "\udc80" <= first <= "\udcff":
+        return f"the byte 0x{ord(first) - 0xDC00:02x}, which is not UTF-8"
+    return f"a lone surrogate, {lone}"
+
+
 def _quoted(name: str) -> str:
     """A name as a memory source's refusals give it, the same in each library: as JSON spells
     it, with a lone surrogate escaped, so the words can be printed."""
@@ -328,7 +345,7 @@ def _memory_name(key: str, *, folder: bool) -> str:
         name = name[:-1]
     reason = None
     if _LONE_SURROGATE.search(name):
-        reason = "holds a lone surrogate, which is not text"
+        reason = f"holds {_not_text(name, 'which is not text')}"
     elif not name:
         reason = "is empty"
     elif not folder and name.endswith("/"):

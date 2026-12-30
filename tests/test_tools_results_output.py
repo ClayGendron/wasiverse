@@ -302,7 +302,7 @@ def test_results_and_figures_capture_with_live_stream_offsets(artifacts_ready: P
     assert done.displays[0].stdout_at == len(b"before\n")
     assert done.value.stdout_at == len(b"before\nafter\n")
 
-    # Figures mode captures matplotlib plots as image/png bytes (matplotlib needs writable root).
+    # Figures mode captures matplotlib plots as image/png bytes (its cache goes in the root).
     fig_done = wasiverse.run(
         "python",
         [

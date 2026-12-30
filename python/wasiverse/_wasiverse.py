@@ -3,10 +3,11 @@ function of the package as a method."""
 
 from __future__ import annotations
 
+import functools
 import inspect
 import os
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from wasiverse import (
     _artifacts,
@@ -24,15 +25,39 @@ from wasiverse._snapshot import Snapshot
 from wasiverse._types import Completed, DownloadedFile, Program
 
 
+class _Taken(NamedTuple):
+    """What a function takes: every name, those it takes by position, and the defaults."""
+
+    names: frozenset[str]
+    by_position: tuple[str, ...]
+    defaults: dict[str, Any]
+
+
+@functools.cache
+def _taken(fn: Callable[..., Any]) -> _Taken:
+    params = inspect.signature(fn).parameters.values()
+    return _Taken(
+        frozenset(p.name for p in params),
+        tuple(p.name for p in params if p.kind is not p.KEYWORD_ONLY),
+        {p.name: p.default for p in params if p.default is not p.empty},
+    )
+
+
 def _bound(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
     """The call's arguments as the function of the same name takes them, defaults filled in. A
     keyword it does not take is refused as the function refuses it."""
+    taken = _taken(fn)
+    given = dict(zip(taken.by_position, args, strict=False))
+    if len(given) == len(args) and kwargs.keys() <= taken.names - given.keys():
+        bound = {**taken.defaults, **given, **kwargs}
+        if len(bound) == len(taken.names):
+            return bound
+    # The call is not one the function takes, and `bind` says why.
     try:
-        bound = inspect.signature(fn).bind(*args, **kwargs)
+        inspect.signature(fn).bind(*args, **kwargs)
     except TypeError as exc:
         raise TypeError(f"{fn.__name__}() {exc}") from None
-    bound.apply_defaults()
-    return dict(bound.arguments)
+    raise AssertionError(f"{fn.__name__}() takes this call")
 
 
 class Wasiverse:

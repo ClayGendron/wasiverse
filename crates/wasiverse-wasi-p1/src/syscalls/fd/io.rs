@@ -10,7 +10,7 @@ use crate::fs::{
     FsHandle, FsReply, FsRequest, OutputStream, WasiHostAccess, WasiHostReply, WasiHostRequest,
     WriteTarget,
 };
-use crate::state::{FdEntry, WasiState};
+use crate::state::{FdEntry, MountBackend, WasiState};
 use crate::types::{Errno, PREAD_CHUNK_BYTES, rights, whence};
 use wasmtime::{Caller, Linker, Result as WasmtimeResult};
 
@@ -453,28 +453,23 @@ async fn write_file<T: WasiHostAccess>(
         target: file.target,
         data: payload,
     };
-    let written = match dispatch_fs(caller, file.mount_idx, req, vec![file.rel_path], true).await? {
+    let written = match dispatch_fs(
+        caller,
+        file.mount_idx,
+        req,
+        vec![file.rel_path.clone()],
+        true,
+    )
+    .await?
+    {
         Ok(FsReply::Written(n)) => n,
         Ok(_) => return Ok(Err(Errno::Io)),
         Err(e) => return Ok(Err(e)),
     };
     if !positional {
-        let append_end = if matches!(file.target, WriteTarget::Append) {
-            match dispatch_raw(
-                caller,
-                file.mount_idx,
-                FsRequest::StatHandle {
-                    mount_id: file.mount_id,
-                    handle: file.handle,
-                },
-            )
-            .await
-            {
-                Ok(FsReply::Stat(st)) => Some(st.size),
-                _ => None,
-            }
-        } else {
-            None
+        let append_end = match file.target {
+            WriteTarget::Append => append_end(caller, &file).await,
+            WriteTarget::At(_) => None,
         };
         if let Some(FdEntry::File { offset, dirty, .. }) =
             caller.data_mut().wasi_mut().fds.get_mut(&fd)
@@ -487,6 +482,27 @@ async fn write_file<T: WasiHostAccess>(
         *dirty = true;
     }
     Ok(Ok(written as usize))
+}
+
+/// Where the append just made to `file` ended: as its mount says, and by the file's size on a
+/// mount that cannot, one the caller serves among them.
+async fn append_end<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    file: &FileWriteTarget,
+) -> Option<u64> {
+    if let MountBackend::Inline(fs) = &caller.data().wasi().mounts[file.mount_idx].backend
+        && let Some(end) = fs.append_end(file.handle)
+    {
+        return Some(end);
+    }
+    let req = FsRequest::StatHandle {
+        mount_id: file.mount_id,
+        handle: file.handle,
+    };
+    match dispatch_raw(caller, file.mount_idx, req).await {
+        Ok(FsReply::Stat(st)) => Some(st.size),
+        _ => None,
+    }
 }
 
 async fn handle_fd_seek<T: WasiHostAccess>(

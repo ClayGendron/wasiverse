@@ -20,6 +20,16 @@ use wasiverse::{RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
 
 use common::empty_wasm;
 
+/// Bytes that are no WebAssembly module may be any file a caller named. They are refused in words
+/// that show none of them.
+#[test]
+fn bytes_that_are_no_module_are_refused_with_none_of_them_shown() {
+    let refused = common::front_door().run_wasm(b"password", &["mine"], RunOptions::default());
+    let said = refused.unwrap_err().to_string();
+    assert!(said.ends_with("it is not a WebAssembly module"), "{said}");
+    assert!(!said.contains("0x70") && !said.contains("pass"), "{said}");
+}
+
 fn reactor() -> Vec<u8> {
     common::node_fixture("session_program.wat")
 }
@@ -194,6 +204,41 @@ fn nested_grants_a_mount_beside_a_grant_and_a_whole_mount_are_still_accepted() {
     let mut whole = RunOptions::default();
     whole.mounts = vec![memory_mount("/")];
     assert_eq!(wv.run("plain", &[], whole).unwrap().exit_code, Some(0));
+}
+
+/// This process remembers the store's files by their times. A program that could write one could
+/// make its bytes and its times disagree, so none is given the store to write.
+#[test]
+fn a_writable_grant_or_a_root_over_the_store_is_refused() {
+    let top = TempDir::new().unwrap();
+    let store = top.path().join("programs");
+    std::fs::create_dir(&store).unwrap();
+    let wv = door(&store);
+    let file = std::fs::read_dir(&store).unwrap().next().unwrap().unwrap();
+    let over = |path: &Path| {
+        let mut grant = RunOptions::default();
+        grant.grants = vec![Grant::writable(path, "/out")];
+        let mut root = RunOptions::default();
+        root.root = Some(Root::Folder(path.to_path_buf()));
+        let mut session = SessionOptions::default();
+        session.grants = vec![Grant::writable(path, "/out")];
+        [
+            refused(wv.run("plain", &[], grant)),
+            refused(wv.run("plain", &[], root)),
+            refused(wv.open_session("toy", session)),
+        ]
+    };
+    for path in [top.path(), &store, &file.path()] {
+        for (code, words) in over(path) {
+            assert_eq!(code, "INVALID_GRANT", "{words}");
+            assert!(words.contains("overlaps the store"), "{words}");
+        }
+    }
+    // A folder beside the store is the caller's to give.
+    let beside = TempDir::new().unwrap();
+    for (code, words) in over(beside.path()) {
+        assert_eq!(code, "accepted", "{words}");
+    }
 }
 
 #[test]

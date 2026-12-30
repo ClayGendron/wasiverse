@@ -228,8 +228,6 @@ staging/sm/Date/constructor-convert-all-arguments.js
 staging/sm/Date/non-iso.js
 staging/sm/Date/two-digit-years.js
 staging/sm/Function/arguments-parameter-shadowing.js
-staging/sm/Function/builtin-no-construct.js
-staging/sm/Function/builtin-no-prototype.js
 staging/sm/Function/constructor-binding.js
 staging/sm/Function/function-bind.js
 staging/sm/Function/function-caller-restrictions.js
@@ -328,41 +326,8 @@ tests/bug1661.js
 shows: stopped: out of fuel
 tests/bug1672/
 
-[import-types]
-# A fault of the program. It reads no type of an import, so a file imported as text, bytes, or
-# JSON runs as code.
-shows: SyntaxError|SameValue|Expected true|stopped: out of f
-language/expressions/dynamic-import/import-attributes/2nd-param-with-type-text.js
-language/import/import-attributes/text-empty.js
-language/import/import-attributes/text-javascript.js
-language/import/import-attributes/text-self.js
-language/import/import-attributes/text-string.js
-language/import/import-attributes/text-via-namespace.js
-language/import/import-bytes/bytes-from-empty.js
-language/import/import-bytes/bytes-from-js.js
-language/import/import-bytes/bytes-from-json.js
-language/import/import-bytes/bytes-from-png.js
-language/import/import-bytes/bytes-from-txt.js
-tests/import-attributes-identity.js
-
 [import-in-eval]
-# A fault of the program. An import() in code given to eval looks beside no file.
+# The engine does not tell the program which file holds a piece of code given to eval. An import()
+# there looks beside the file the run was given, and test262's helper starts each test from code.
 shows: No such file
 language/expressions/dynamic-import/usage-from-eval.js
-
-[math-random]
-# A fault of the program. Its Math.random is a function of JavaScript that shows its source and
-# can be constructed.
-shows: isConstructor|NativeFunction
-built-ins/Function/prototype/toString/built-in-function-object.js
-built-ins/Math/random/not-a-constructor.js
-
-[base64]
-# A fault of the program. Its atob takes text that is not base64 where Node throws.
-shows: tolerant must equal canonical
-tests/test_base64.js
-
-[queue-microtask]
-# A fault of the program. Its queueMicrotask takes what is not a function where Node throws.
-shows: exception expected
-tests/test_queue_microtask.js

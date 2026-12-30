@@ -22,11 +22,71 @@ const ERROR_CODES = Object.freeze({
   NATIVE_PACKAGE_MISSING: "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING",
 });
 
+// The refusals the library made, so that an error the caller's own code raised as a value of its
+// was read is told from one.
+const REFUSALS = new WeakSet();
+
 // An argument the caller passed wrongly, refused before anything starts.
 function invalid(message, Kind = TypeError) {
   const err = new Kind(message);
   err.code = ERROR_CODES.INVALID;
+  REFUSALS.add(err);
   return err;
+}
+
+// What `read` returns. It reads a value of the caller's that `what` names, where a getter, a
+// Proxy's trap, or an iterator of the caller's may throw. What one throws comes back as a refusal
+// that names the value and keeps the error as its cause. The library's own refusals pass as they
+// are, and so does the runtime's refusal of a string too long, which has a refusal of its own.
+function reading(what, read) {
+  try {
+    return read();
+  } catch (err) {
+    if (isObject(err) && (REFUSALS.has(err) || OVERLONG.has(err))) throw err;
+    throw Object.assign(invalid(`${what} cannot be read: ${describeError(err)}`), { cause: err });
+  }
+}
+
+const isObject = (value) => (value !== null && typeof value === "object") || typeof value === "function";
+
+// The items of `list`, an array of the caller's that `what` names, copied by index with its
+// length read once, so that what is checked is what is used. A hole is `undefined`, never a value
+// a change to `Array.prototype` lends. A value `isList` does not take is refused with the words
+// `wrong`.
+function itemsOf(list, what, wrong, isList = Array.isArray) {
+  return reading(what, () => {
+    if (!isList(list)) throw invalid(wrong);
+    const length = list.length;
+    const out = [];
+    for (let i = 0; i < length; i++) out.push(Object.hasOwn(list, i) ? list[i] : undefined);
+    return out;
+  });
+}
+
+// The strings of `list`, an array of the caller's that `what` names, copied by index with its
+// length read once, so that the copy is what is checked and what is sent. Undefined for a value
+// that is no array of strings, or an array with a hole or any other key.
+function textsOf(list, what) {
+  return reading(what, () => {
+    if (!Array.isArray(list)) return undefined;
+    const length = list.length;
+    const keys = Object.keys(list);
+    if (keys.length !== length) return undefined;
+    const out = [];
+    for (let i = 0; i < length; i++) {
+      const item = keys[i] === String(i) ? list[i] : undefined;
+      if (typeof item !== "string") return undefined;
+      out.push(item);
+    }
+    return out;
+  });
+}
+
+// Refuse text that holds a lone surrogate, which is no text and would reach the program as
+// U+FFFD without a word. `what` names it.
+function checkWellFormed(text, what) {
+  if (!text.isWellFormed()) throw invalid(`${what} holds a lone surrogate, which is not text`);
+  return text;
 }
 
 const CODE_PREFIX_RE = /^\[(ERR_WASIVERSE_[A-Z_]+)(?: ([A-Za-z0-9+/=]+))?\]\s*/;
@@ -114,8 +174,41 @@ const typedGetter = (key) => Object.getOwnPropertyDescriptor(TYPED_ARRAY, key).g
 const viewBuffer = typedGetter("buffer");
 const viewOffset = typedGetter("byteOffset");
 const viewLength = typedGetter("byteLength");
+// "Uint8Array" for one of any realm, a Buffer among them. A Proxy over one, or an object made from
+// its prototype, holds no bytes, and has no such name.
+const typedArrayName = typedGetter(Symbol.toStringTag);
+// Throws for a view with no bytes to read: one whose memory was detached, or one past the end of
+// a resizable buffer that shrank, whose length and offset otherwise read as 0.
+const viewAt = TYPED_ARRAY.at;
+const bufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached")?.get;
 const setBytes = TYPED_ARRAY.set;
 const Bytes = Uint8Array;
+
+// Whether `buffer` was detached. Only an ArrayBuffer can shrink; any other buffer whose bytes
+// cannot be read was detached.
+function wasDetached(buffer) {
+  try {
+    return bufferDetached ? bufferDetached.call(buffer) : true;
+  } catch {
+    return true;
+  }
+}
+
+// Whether `value` is a Uint8Array of any realm, a Buffer among them.
+function isBytes(value) {
+  return typedArrayName.call(value) === "Uint8Array";
+}
+
+// What became of the memory of `view`, a view for which `isBytes` holds, or `null` when its bytes
+// are there to read. A view with none left reads as empty, and is never to be taken so.
+function lostMemory(view) {
+  try {
+    viewAt.call(view, 0);
+    return null;
+  } catch {
+    return wasDetached(viewBuffer.call(view)) ? "whose memory was detached" : "whose memory shrank below it";
+  }
+}
 
 // Where the bytes of a view of any realm lie: its buffer, offset, and length, each read once.
 function viewRange(view) {
@@ -139,18 +232,73 @@ function copyOfView(view) {
   return copyOfRange(viewRange(view));
 }
 
+// The bytes of a Buffer, as it is, of a Uint8Array, copied, or of text, as UTF-8. Any other value
+// is refused by its type.
 function toBuffer(input) {
-  if (Buffer.isBuffer(input)) return input;
-  if (input instanceof Uint8Array) {
-    // A view whose memory was moved away, by a transfer, has no bytes to read.
-    try {
-      return copyOfView(input);
-    } catch {
-      throw invalid("a Uint8Array whose memory was detached has no bytes to read");
-    }
+  if (isBytes(input)) {
+    const lost = lostMemory(input);
+    if (lost !== null) throw invalid(`a Uint8Array ${lost} has no bytes to read`);
+    return Buffer.isBuffer(input) ? input : copyOfView(input);
   }
   if (typeof input === "string") return Buffer.from(input, "utf8");
-  throw invalid("expected Buffer, Uint8Array, or string");
+  throw invalid(`expected a Buffer, a Uint8Array, or a string, not ${described(input)}`);
+}
+
+// What a value is, as a refusal names it.
+function kindOf(value) {
+  if (value === null) return "null";
+  if (typeof value !== "object") return typeof value;
+  return (value.constructor && value.constructor.name) || "object";
+}
+
+// A value as a fault names it: its type, and a short form of a number, a string, or a boolean.
+// Text, a long number, and a type's name are cut, so a reason that names one fits the record.
+// Naming a value never throws.
+function described(value) {
+  switch (typeof value) {
+    case "string":
+      return `the text ${quotedShort(value)}`;
+    case "number":
+    case "bigint":
+    case "boolean":
+      return `the ${typeof value} ${shortened(String(value))}`;
+    case "object":
+      if (value === null) return "null";
+      try {
+        return `an object of type ${shortened(String(kindOf(value)))}`;
+      } catch {
+        return "an object";
+      }
+    case "undefined":
+      return "nothing";
+    default:
+      return `a ${typeof value}`;
+  }
+}
+
+// `text`, as a reason names it: its first 40 characters, and "..." when it is longer.
+function shortened(text) {
+  return text.length > 40 ? `${text.slice(0, 40)}...` : text;
+}
+
+// `text` quoted as JSON, its first 40 characters and "..." when the quoted text is longer than
+// 44, so a text of escapes is cut as any other.
+function quotedShort(text) {
+  const quoted = JSON.stringify(text);
+  return quoted.length > 44 ? `${quoted.slice(0, 40)}..."` : quoted;
+}
+
+// A BigInt's digits. A template writes them itself and calls no method, so a change to
+// `BigInt.prototype` never changes a number on its way.
+const bigDigits = (value) => `${value}`;
+
+// A finite number as JSON text that holds it exactly. `JSON.stringify` writes the shortest digits
+// that read back as the same double, and pads them with zeros, so a reader of whole numbers would
+// take 2 ** 60 for another number. A whole number past 2^53 - 1 is written by its own digits. One
+// from 1e21 on is written with an exponent, which every reader takes for a double.
+function exactNumber(value) {
+  const digits = Number.isInteger(value) && !Number.isSafeInteger(value) && Math.abs(value) < 1e21;
+  return digits ? bigDigits(BigInt(value)) : JSON.stringify(value);
 }
 
 function normalizeU64Opt(val, name) {
@@ -160,7 +308,7 @@ function normalizeU64Opt(val, name) {
     if (val < 0n || val > 0xffffffffffffffffn) {
       throw invalid(`${name} out of u64 range`, RangeError);
     }
-    return val <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(val) : val.toString();
+    return val <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(val) : bigDigits(val);
   }
   if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
     throw invalid(`${name} must be a non-negative integer, bigint, or null`, RangeError);
@@ -287,11 +435,11 @@ function jsonText(value, where, mend = false, depth = 0) {
       return value ? "true" : "false";
     case "number":
       if (!Number.isFinite(value)) throw invalid(`${where} must be a finite number`);
-      return JSON.stringify(value);
+      return exactNumber(value);
     case "string": {
       // A lone surrogate is refused, or with `mend` made U+FFFD, as a string reaches the addon
       // in any other way.
-      if (!mend && !value.isWellFormed()) throw invalid(`${where} holds a lone surrogate, which is not text`);
+      if (!mend) checkWellFormed(value, where);
       const text = value.toWellFormed();
       return joining(() => JSON.stringify(text));
     }
@@ -302,8 +450,10 @@ function jsonText(value, where, mend = false, depth = 0) {
       }
       if (Array.isArray(value)) {
         if (!isPlainArray(value)) throw invalid(`${where} must be an array`);
+        // The length is read once, so an array that grows as it is read cannot hold the walk.
+        const length = value.length;
         const items = [];
-        for (let i = 0; i < value.length; i++) {
+        for (let i = 0; i < length; i++) {
           const item = Object.hasOwn(value, i) ? value[i] : undefined;
           const at = joining(() => `${where}[${i}]`);
           items.push(jsonText(item, at, mend, depth + 1));
@@ -330,8 +480,7 @@ function jsonText(value, where, mend = false, depth = 0) {
 }
 
 // The runtime's own refusals of a string past the longest, met while the library joined text.
-// A RangeError the caller's code throws, from a getter read on the way, is never among them, so
-// it comes back as the caller threw it.
+// A RangeError the caller's code throws, from a getter read on the way, is never among them.
 const OVERLONG = new WeakSet();
 
 // What `join` returns. It joins text the library already holds and reads no value of the
@@ -454,14 +603,32 @@ Object.freeze(Errno);
 // is an errno when it holds the brand as its own, with a name the library knows, whichever copy
 // of the library made it. Reading the brand never throws, and never reads a prototype.
 function errnoName(value) {
+  const name = errnoBrand(value);
+  return name !== undefined && Object.hasOwn(ERRNO_NAMES, name) ? name : undefined;
+}
+
+// The errnos the host system names, many of which no file call gives.
+const SYSTEM_ERRNOS = require("node:os").constants.errno;
+
+// The name an errno holds under the brand, known to this version or not, or undefined.
+function errnoBrand(value) {
   if (value === null || typeof value !== "object") return undefined;
-  let name;
   try {
-    name = Object.getOwnPropertyDescriptor(value, ERRNO_BRAND)?.value;
+    const name = Object.getOwnPropertyDescriptor(value, ERRNO_BRAND)?.value;
+    return typeof name === "string" ? name : undefined;
   } catch {
     return undefined;
   }
-  return typeof name === "string" && Object.hasOwn(ERRNO_NAMES, name) ? name : undefined;
+}
+
+// The name of the errno `value` is, or that a thrown error names in its `code`, when it is one
+// this version does not know: an `Errno` of a later version of the library, or a system error's
+// code, such as `EMFILE`. Undefined for any other value. Asking never throws.
+function unknownErrno(value) {
+  const branded = errnoBrand(value);
+  const code = branded ?? codeOf(value);
+  if (Object.hasOwn(ERRNO_NAMES, code)) return undefined;
+  return branded !== undefined || Object.hasOwn(SYSTEM_ERRNOS, code) ? code : undefined;
 }
 
 // The library's name for the errno an error names in `code`, or undefined when it names none
@@ -548,7 +715,20 @@ module.exports = {
   ERROR_CODES,
   Errno,
   errnoName,
+  errnoBrand,
+  unknownErrno,
   invalid,
+  reading,
+  itemsOf,
+  isPlainArray,
+  textsOf,
+  checkWellFormed,
+  kindOf,
+  described,
+  shortened,
+  quotedShort,
+  bigDigits,
+  exactNumber,
   normalizeError,
   errorMessageOf,
   describeError,
@@ -556,6 +736,8 @@ module.exports = {
   fsError,
   FAULT,
   toBuffer,
+  isBytes,
+  lostMemory,
   copyOfView,
   copyOfRange,
   viewRange,

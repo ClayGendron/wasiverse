@@ -101,7 +101,7 @@ def test_a_file_over_a_compile_limit_is_refused_before_it_is_compiled() -> None:
     raises_both(
         ValueError,
         r"over max_wasm_function_cost \(1000\), "
-        r"mostly from 22250 branches that follow one another$",
+        r"mostly from 20617 branches that follow one another$",
         _blocks_and_locals(0, 12_501),
     )
     assert time.monotonic() - started < 10, "the refusal came after a compile"

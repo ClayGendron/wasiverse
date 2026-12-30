@@ -75,7 +75,10 @@ build_one() {
   "$RECIPES/wasi-cc" -O2 -msimd128 -Wall -Wextra -Werror -c "$RECIPES/wasi-memchr.c" -o "$stubs/wasi-memchr.o"
   "$RECIPES/wasi-cc" -O2 -Wall -Wextra -Werror -c "$RECIPES/wasi-fd-table.c" -o "$stubs/wasi-fd-table.o"
   "$RECIPES/wasi-cc" -O2 -Wall -Wextra -Werror -c "$RECIPES/wasi-lib-index-empty.c" -o "$stubs/wasi-lib-index-empty.o"
-  "$SDK/bin/llvm-ar" rcD "$stubs/libwasi-perl-fd-table.a" "$stubs/wasi-fd-table.o" "$stubs/wasi-lib-index-empty.o"
+  "$RECIPES/wasi-cc" -O2 -Wall -Wextra -Werror "-ffile-prefix-map=$REPO_ROOT/guests/common=/wasiverse-common" \
+    -c "$REPO_ROOT/guests/common/folders.c" -o "$stubs/folders.o"
+  "$SDK/bin/llvm-ar" rcD "$stubs/libwasi-perl-fd-table.a" "$stubs/wasi-fd-table.o" "$stubs/folders.o" \
+    "$stubs/wasi-lib-index-empty.o"
 
   # Unpack Perl 5.42.3 and XS CPAN distributions
   tar -C "$src" --strip-components=1 -xf "$PERL_TARBALL"

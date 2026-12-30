@@ -1,15 +1,23 @@
 "use strict";
 
-const { constants: bufferConstants } = require("node:buffer");
 const crypto = require("node:crypto");
 const { isPromise } = require("node:util").types;
 const {
   invalid,
+  reading,
+  itemsOf,
+  checkWellFormed,
+  kindOf,
+  described,
+  shortened,
+  quotedShort,
+  bigDigits,
   checkPlain,
   toBuffer,
+  isBytes,
+  lostMemory,
   copyOfRange,
   viewRange,
-  isWhole,
   wholeBuffer,
   namedErrno,
   fsErr,
@@ -19,6 +27,8 @@ const {
   codeOf,
   FAULT,
   errnoName,
+  errnoBrand,
+  unknownErrno,
   Errno,
   ownOptions,
   own,
@@ -26,6 +36,7 @@ const {
   refuseUnknown,
   checkSwitch,
 } = require("./errors.cjs");
+const { StagedBytes, PAUSE } = require("./staged.cjs");
 
 // The function that loads the addon, which the package's entry hands over, so that a name's
 // limits are read from the engine itself.
@@ -80,15 +91,20 @@ function memoryName(key, folder) {
 
 // The engine's own readers of what a value is, which look at the value itself, as no property
 // or prototype of it can say otherwise, and which see a value from another realm as what it is.
-const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype);
 const getter = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
-const typedArrayName = getter(TYPED_ARRAY, Symbol.toStringTag);
-const viewBuffer = getter(TYPED_ARRAY, "buffer");
-// Throws for a view with no bytes to read: one whose memory was detached, or one past the end of
-// a resizable buffer that shrank, whose length and offset otherwise read as 0.
-const viewAt = TYPED_ARRAY.at;
-const bufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached")?.get;
 const mapSize = getter(Map.prototype, "size");
+// A Map's own walk, as it was when the library loaded, so a change to either method after can
+// neither hide a file from a memory source nor add one.
+const mapEntries = Map.prototype.entries;
+const mapNext = Object.getPrototypeOf(new Map().entries()).next;
+
+// The entries of `map`, a Map of any realm, as [key, value] pairs.
+function entriesOfMap(map) {
+  const walk = mapEntries.call(map);
+  const out = [];
+  for (let step = mapNext.call(walk); !step.done; step = mapNext.call(walk)) out.push(step.value);
+  return out;
+}
 
 // Whether `value` holds a Map's entries: a Map of any realm, or of a subclass. A Proxy over a Map,
 // or an object made from Map's prototype, holds none.
@@ -120,50 +136,24 @@ function refusedKind(value, kind) {
   return claims ? `an object that only claims to be a ${kind}` : named;
 }
 
-// Whether `buffer` was detached. Only an ArrayBuffer can shrink; any other buffer whose bytes
-// cannot be read was detached.
-function wasDetached(buffer) {
-  try {
-    return bufferDetached ? bufferDetached.call(buffer) : true;
-  } catch {
-    return true;
-  }
-}
-
 // Where the bytes of `data`, a Uint8Array of any realm, a Buffer among them, lie, read once, so
 // that a buffer that grows after cannot change what was counted. Any other value, a Proxy over a
 // Uint8Array among them, is refused by what it is. A view with no bytes to read is refused, never
 // read as empty: one whose memory was detached, or one past the end of a resizable buffer that
 // shrank. `what` names `data` in a refusal.
 function viewedRange(data, what) {
-  if (typedArrayName.call(data) !== "Uint8Array") {
+  if (!isBytes(data)) {
     throw invalid(`${what} must be a Buffer, a Uint8Array, or a string, not ${refusedKind(data, "Uint8Array")}`);
   }
-  try {
-    viewAt.call(data, 0);
-  } catch {
-    const why = wasDetached(viewBuffer.call(data)) ? "whose memory was detached" : "whose memory shrank below it";
-    throw invalid(`${what} is a Uint8Array ${why}, which has no bytes to read`);
-  }
+  const lost = lostMemory(data);
+  if (lost !== null) throw invalid(`${what} is a Uint8Array ${lost}, which has no bytes to read`);
   return viewRange(data);
 }
 
-// The bytes of a range `viewedRange` read, copied exactly as long as it was counted. Memory that
-// was detached, or that shrank below the range, since it was read is refused, never read as fewer
-// bytes.
-function rangeBytes(range, what) {
-  try {
-    return copyOfRange(range);
-  } catch (err) {
-    if (!(err instanceof TypeError || err instanceof RangeError)) throw err;
-    const why = wasDetached(range.buffer) ? "was detached" : "shrank below it";
-    throw invalid(`${what} is a Uint8Array whose memory ${why} after it was read, which leaves no bytes to send`);
-  }
-}
-
-// The bytes of `data`, read as `viewedRange` reads them, copied now.
+// The bytes of `data`, read as `viewedRange` reads them, copied now, before any code of the
+// caller's can run, so what its memory becomes later changes nothing.
 function viewedBytes(data, what) {
-  return rangeBytes(viewedRange(data, what), what);
+  return copyOfRange(viewedRange(data, what));
 }
 
 // A file's bytes, copied: text as UTF-8, or a Uint8Array of any realm, a Buffer among them, read
@@ -177,13 +167,6 @@ function fileBytes(key, data) {
     return Buffer.from(data, "utf8");
   }
   return viewedBytes(data, `a MemorySource's file ${quoted(key)}`);
-}
-
-// What a value is, as a refusal names it.
-function kindOf(value) {
-  if (value === null) return "null";
-  if (typeof value !== "object") return typeof value;
-  return (value.constructor && value.constructor.name) || "object";
 }
 
 // A memory source's files as [key, data] pairs: a plain object's own string keys, each a file
@@ -202,8 +185,8 @@ function entriesOf(files) {
     throw refused("object");
   }
   if (isMap(files)) {
-    const entries = [...Map.prototype.entries.call(files)];
-    for (const [key] of entries) {
+    const entries = entriesOfMap(files);
+    for (const { 0: key } of entries) {
       if (typeof key !== "string") throw invalid(`a MemorySource's path must be a string, not ${kindOf(key)}`);
     }
     return entries;
@@ -215,7 +198,10 @@ function entriesOf(files) {
   }
   const symbols = Object.getOwnPropertySymbols(files);
   if (symbols.length > 0) throw invalid("a MemorySource's path must be a string, not symbol");
-  return Object.getOwnPropertyNames(files).map((key) => [key, files[key]]);
+  return Object.getOwnPropertyNames(files).map((key) => [
+    key,
+    reading(`a MemorySource's file ${quoted(key)}`, () => files[key]),
+  ]);
 }
 
 // What an object is, as a refusal names it, even when asking throws.
@@ -245,8 +231,8 @@ function foldersOf(dirs) {
 // name the mount would lose is refused here, and the bytes are copied once.
 class MemorySource {
   constructor(files, dirs) {
-    const entries = entriesOf(files);
-    const given = foldersOf(dirs);
+    const entries = reading("a MemorySource's files", () => entriesOf(files));
+    const given = reading("a MemorySource's dirs", () => foldersOf(dirs));
     const kept = new Map();
     const keys = new Map();
     for (const [key, data] of entries) {
@@ -283,20 +269,7 @@ class MemorySource {
         throw invalid(`a MemorySource's file ${quoted(key)} is also a folder, by ${quoted(by)}`);
       }
     }
-    // What the files and folders take of a run's text, counted once here, so that a run checks
-    // what it would send by lengths alone: each file as ["name","base64"] and each folder as
-    // "name", in a list with commas between. `fileNames` is the files' part of `names`.
-    const listed = (count) => Math.max(0, count - 1);
-    let fileNames = listed(kept.size);
-    let bytes = 0;
-    for (const [name, data] of kept) {
-      fileNames += JSON.stringify(name).length + '[,""]'.length;
-      bytes += base64Chars(data.length);
-    }
-    let names = fileNames + listed(folders.size);
-    for (const name of folders.keys()) names += JSON.stringify(name).length;
-    const sent = Object.freeze({ files: bytes, names, fileNames });
-    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]), sent });
+    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]) });
     Object.freeze(this);
   }
 
@@ -335,6 +308,7 @@ class Mount {
     if (typeof sandboxPath !== "string") {
       throw invalid("a Mount's sandboxPath must be a string");
     }
+    checkWellFormed(sandboxPath, "a Mount's sandboxPath");
     // The options are read as their own keys alone, as every options object of the library is,
     // so a key the caller misspelt, or one a change to `Object.prototype` lends, is never read.
     const o = ownOptions(options, "a Mount's options");
@@ -342,26 +316,30 @@ class Mount {
     this.source = source;
     this.sandboxPath = sandboxPath;
     this.writable = checkSwitch(o.writable, "a Mount's writable");
-    if (source instanceof MemorySource) {
-      heldOf(source);
-      this.kind = "memory";
-    } else if (typeof source.handle === "function") {
-      this.kind = "handles";
-    } else if (["stat", "list", "read"].every((m) => typeof source[m] === "function")) {
-      this.kind = "paths";
-      // A writable mount served by path needs every method that changes a file, so one left out
-      // is refused before any run, as in Python, not met as EPERM by the program.
-      const missing = CHANGING_METHODS.filter((m) => typeof source[m] !== "function");
-      if (this.writable && missing.length > 0) {
-        throw invalid(`writable mount '${sandboxPath}' needs the handlers ${missing.join(", ")}`);
-      }
-    } else {
-      throw invalid(
-        `mount '${sandboxPath}' needs a MemorySource, the handlers stat, list and read, or a handle function`
-      );
-    }
+    this.kind = reading("a Mount's source", () => kindOfSource(source, sandboxPath, this.writable));
     Object.freeze(this);
   }
+}
+
+// Which way `source` serves the mount at `sandboxPath`, or a refusal.
+function kindOfSource(source, sandboxPath, writable) {
+  if (source instanceof MemorySource) {
+    heldOf(source);
+    return "memory";
+  }
+  if (typeof source.handle === "function") return "handles";
+  if (["stat", "list", "read"].every((m) => typeof source[m] === "function")) {
+    // A writable mount served by path needs every method that changes a file, so one left out
+    // is refused before any run, as in Python, not met as EPERM by the program.
+    const missing = CHANGING_METHODS.filter((m) => typeof source[m] !== "function");
+    if (writable && missing.length > 0) {
+      throw invalid(`writable mount '${sandboxPath}' needs the handlers ${missing.join(", ")}`);
+    }
+    return "paths";
+  }
+  throw invalid(
+    `mount '${sandboxPath}' needs a MemorySource, the handlers stat, list and read, or a handle function`
+  );
 }
 
 // A mount served by open handle: the caller's function answers each request.
@@ -435,7 +413,7 @@ function handleReply(req, reply) {
   if (UNIT_REPLIES.has(kind)) {
     if (reply === undefined || reply === null || reply === "Unit") return "Unit";
     throw providerFault(
-      `handle: returned ${describedReply(reply)} for ${kind}. ${CHANGE_MAY_STAND} ${RETURN_NOTHING}`
+      `handle: returned ${described(reply)} for ${kind}. ${CHANGE_MAY_STAND} ${RETURN_NOTHING}`
     );
   }
   if ((reply === undefined || reply === null) && Object.hasOwn(VALUE_REPLIES, kind)) {
@@ -459,7 +437,7 @@ function wireKeys(wire) {
 }
 
 // The answer to a read or to a link, as the addon reads it, made here from the one value it
-// carries, read once: a read's bytes as an array of byte values, and a link's target as text.
+// carries, read once: a read's bytes as a Buffer, and a link's target as text.
 // A key whose value is undefined is left out, as a copy of any other answer leaves it.
 function carried(kind, reply) {
   let entries = [];
@@ -478,37 +456,34 @@ function carried(kind, reply) {
 
 const BYTES_TAKEN = "a Buffer, a Uint8Array, or an array of byte values";
 
-// A read's bytes as the array of byte values the addon reads: a Buffer or a Uint8Array of any
-// realm, read as `viewedBytes` reads a memory file's, since a Buffer is what `fs.readSync` fills,
-// or an array of whole numbers from 0 to 255. Anything else is a fault that names what came, a
-// Proxy over a Uint8Array among them, never the bridge's own words for a map.
+// A read's bytes as the Buffer the addon copies them from: a view, with no copy, of the bytes a
+// Buffer or a Uint8Array of any realm shows, since a Buffer is what `fs.readSync` fills, or an
+// array of whole numbers from 0 to 255. Anything else is a fault that names what came, a Proxy
+// over a Uint8Array among them.
 function byteValues(bytes) {
   const refused = (what) => providerFault(`handle: ReadAt's Bytes is ${BYTES_TAKEN}, not ${what}`);
-  if (typedArrayName.call(bytes) === "Uint8Array") {
-    let view;
+  if (isBytes(bytes)) {
     try {
-      view = viewedBytes(bytes, "ReadAt's Bytes");
+      const { buffer, offset, length } = viewedRange(bytes, "ReadAt's Bytes");
+      return Buffer.from(buffer, offset, length);
     } catch (err) {
-      throw providerFault(`handle: ${err.message}`);
+      throw providerFault(`handle: ${errorMessageOf(err)}`);
     }
-    const out = new Array(view.length);
-    for (let i = 0; i < view.length; i++) out[i] = view[i];
-    return out;
   }
   if (!Array.isArray(bytes)) {
-    if (bytes === null || typeof bytes !== "object") throw refused(describedReply(bytes));
+    if (bytes === null || typeof bytes !== "object") throw refused(described(bytes));
     const named = refusedKind(bytes, "Uint8Array");
     throw refused(named.startsWith("an ") ? named : `an object of type ${shortened(String(named))}`);
   }
   // A hole is no byte, and never one a change to `Array.prototype` lends.
   try {
     const length = bytes.length;
-    const out = new Array(length);
+    const out = Buffer.allocUnsafe(length);
     for (let i = 0; i < length; i++) {
       if (!Object.hasOwn(bytes, i)) throw refused(`an array with a hole at item ${i}`);
       const byte = bytes[i];
       if (!Number.isInteger(byte) || byte < 0 || byte > 255) {
-        throw refused(`an array whose item ${i} is ${describedReply(byte)}`);
+        throw refused(`an array whose item ${i} is ${described(byte)}`);
       }
       out[i] = byte;
     }
@@ -521,7 +496,7 @@ function byteValues(bytes) {
 // `text`, a link's target or a name a provider gave, which `what` names, when it is text that
 // UTF-8 holds. A lone surrogate would cross as U+FFFD, another name, so it is a fault.
 function checkedText(text, what) {
-  if (typeof text !== "string") throw providerFault(`handle: ${what} is text, not ${describedReply(text)}`);
+  if (typeof text !== "string") throw providerFault(`handle: ${what} is text, not ${described(text)}`);
   if (!text.isWellFormed()) {
     throw providerFault(`handle: ${what} is text with a lone surrogate, which UTF-8 cannot hold`);
   }
@@ -541,7 +516,7 @@ function checkDirPage(reply, wire) {
   if (!Array.isArray(entries)) return;
   entries.forEach((entry, i) => {
     if (!isWireObject(entry)) {
-      throw providerFault(`handle: a DirPage entry is { name, ino, file_type }, not ${describedReply(entry)}`);
+      throw providerFault(`handle: a DirPage entry is { name, ino, file_type }, not ${described(entry)}`);
     }
     refuseOtherHandleKeys(entry, DIR_ENTRY_KEYS, "a DirPage entry");
     const name = ownValue(entry, "name");
@@ -555,7 +530,7 @@ function checkDirPage(reply, wire) {
     } catch {
       // The copy's value names it then.
     }
-    const what = describedReply(typeof given === "string" ? name : given);
+    const what = described(typeof given === "string" ? name : given);
     throw providerFault(`handle: a DirPage entry's name is text, not ${what}`);
   });
 }
@@ -577,7 +552,7 @@ function checkVariant(kind, reply, keys) {
 // named, and any other value as `describedReply` names it. Long keys are cut, so the reason fits
 // the record.
 function replyShape(reply, keys) {
-  if (keys.length === 0) return describedReply(reply);
+  if (keys.length === 0) return described(reply);
   return `{ ${shortened(keys.join(", "))} }`;
 }
 
@@ -605,13 +580,34 @@ function refuseOtherHandleKeys(value, known, what) {
 // Refuse a stat in a reply of the shape `tag`, `{ Stat: stat }` or `{ Opened: { handle, stat } }`,
 // that holds a key the engine's stat does not take, such as a path stat's `kind` or `mtimeNs`,
 // and an `Opened` that holds a key beside its handle and stat, so none is dropped without a
-// word. `wire` is the reply's copy, of plain values alone, so reading it never throws. A reply
-// of another shape is the addon's to refuse.
+// word. A count that is no number is refused by its field and its type. `wire` is the reply's
+// copy, of plain values alone, so reading it never throws. A reply of another shape is the
+// addon's to refuse.
 function checkHandleStat(wire, tag) {
   const value = ownValue(wire, tag);
-  if (tag === "Opened" && isWireObject(value)) refuseOtherHandleKeys(value, OPENED_KEYS, "an Opened");
+  if (tag === "Opened" && isWireObject(value)) {
+    refuseOtherHandleKeys(value, OPENED_KEYS, "an Opened");
+    refuseOtherTypes(value, ["handle"], "Opened");
+  }
   const st = tag === "Opened" ? ownValue(value, "stat") : value;
-  if (isWireObject(st)) refuseOtherHandleKeys(st, HANDLE_STAT_KEYS, "a stat");
+  if (isWireObject(st)) {
+    refuseOtherHandleKeys(st, HANDLE_STAT_KEYS, "a stat");
+    refuseOtherTypes(st, STAT_COUNTS, tag === "Opened" ? "Opened.stat" : "Stat");
+  }
+}
+
+// The counts of a handle provider's stat.
+const STAT_COUNTS = [...HANDLE_STAT_KEYS].filter((key) => key !== "file_type");
+
+// Refuse each count of `value`, a part of a reply's copy that `what` names, that is no number and
+// no BigInt, which the copy holds as an object of its digits. The copy refuses a number that is
+// no count.
+function refuseOtherTypes(value, counts, what) {
+  for (const key of counts) {
+    const count = ownValue(value, key);
+    if (count === undefined || typeof count === "number" || ownValue(count, "$bigint") !== undefined) continue;
+    throw providerFault(`handle: ${what}.${key} is a count, not ${described(count)}`);
+  }
 }
 
 // Refuse a write's answer unless it is `{ Written: n }`, `n` a whole number, or a BigInt, from 0
@@ -627,7 +623,7 @@ function checkWritten(reply, given) {
   }
   if (!shaped) {
     throw providerFault(
-      `handle: returned ${describedReply(reply)} for Write. ${CHANGE_MAY_STAND} Answer { Written: n }, ` +
+      `handle: returned ${described(reply)} for Write. ${CHANGE_MAY_STAND} Answer { Written: n }, ` +
         "n the bytes it wrote, or an Errno."
     );
   }
@@ -637,18 +633,9 @@ function checkWritten(reply, given) {
       : false;
   if (!whole) {
     throw providerFault(
-      `handle: Write's count was ${describedReply(count)}. ${CHANGE_MAY_STAND} Answer a whole number of bytes ` +
+      `handle: Write's count was ${described(count)}. ${CHANGE_MAY_STAND} Answer a whole number of bytes ` +
         `from 0 to ${given}.`
     );
-  }
-}
-
-// A reply as a fault names it, even when reading it throws.
-function describedReply(reply) {
-  try {
-    return described(reply);
-  } catch {
-    return "an object";
   }
 }
 
@@ -669,7 +656,15 @@ function thrownBy(err, prefix = "") {
   if (madeHere(err)) return err;
   const code = codeOf(err);
   if (Object.hasOwn(Errno, code)) return fsErr(errorMessageOf(err), code);
-  return providerFault(`${prefix}${describeError(err)}`);
+  const unknown = unknownErrno(err);
+  const named = unknown === undefined ? "" : `${unknownWords(unknown)}: `;
+  return providerFault(`${prefix}${named}${describeError(err)}`);
+}
+
+// An errno of a later version of the library, or one of the host system's that no file call
+// gives, as a fault names it.
+function unknownWords(name) {
+  return `the errno ${shortened(name)}, which this version of wasiverse does not know`;
 }
 
 // A reply's `then` when it is a function, or null. A `then` that cannot be read is a fault.
@@ -717,9 +712,9 @@ function settled(reply) {
 
 // A copy of a request as the engine wrote it, with each object's prototype `proto`. Each field
 // has one type whatever its size: a time in nanoseconds, tagged by the addon, is a BigInt, and
-// every other count is a number.
+// every other count is a number. A write's bytes come from the addon as a Buffer of their own.
 function copyRequest(value, proto) {
-  if (value === null || typeof value !== "object") return value;
+  if (value === null || typeof value !== "object" || Buffer.isBuffer(value)) return value;
   if (Array.isArray(value)) return value.map((item) => copyRequest(item, proto));
   const keys = Object.keys(value);
   if (keys.length === 1 && keys[0] === "$bigint") return BigInt(value.$bigint);
@@ -737,14 +732,12 @@ const LAST_COUNT = Number.MAX_SAFE_INTEGER;
 // request, as Linux asks no file system for one past its largest file: a read there finds the
 // file's end, and a write or a cut there is EFBIG. The path adapter reads a request whose
 // objects have no prototype, so a field it leaves out, such as a write's `At`, is never read
-// from a change to `Object.prototype`. A write's bytes are a Buffer, as every other byte value
-// the library hands a caller is.
+// from a change to `Object.prototype`.
 function requestFor(req, proto) {
   const request = copyRequest(req, proto);
   const kind = Object.keys(request)[0];
   const p = request[kind];
-  if (kind === "Write") p.data = Buffer.from(p.data);
-  if (kind === "ReadAt" && typeof p.offset === "bigint") return { answer: { Bytes: [] } };
+  if (kind === "ReadAt" && typeof p.offset === "bigint") return { answer: { Bytes: Buffer.alloc(0) } };
   const at = kind === "Write" && p.target !== null && typeof p.target === "object" ? p.target.At : undefined;
   if (
     (kind === "SetSize" && typeof p.size === "bigint") ||
@@ -756,63 +749,94 @@ function requestFor(req, proto) {
   return { request };
 }
 
-// A reply as the addon reads it. Any exception the copy raises is the mount's fault.
+// A reply as the addon reads it: a copy of its plain values. Every number in one is a count, and
+// one that is no count is the mount's fault, in words that name its field. A BigInt goes as
+// `{"$bigint": "<digits>"}`, since JSON holds none. A function, a symbol, or a reply nested past
+// any reply's depth is the mount's fault too, and so is any value the addon cannot read, so no
+// answer of a mount can end the run or the process. Any exception the copy raises is the mount's
+// fault.
 function toWire(value) {
+  // The keys and places that lead to the value being copied.
+  const trail = [];
+  const copy = (value) => {
+    if (trail.length > 16) throw badAnswer("nested too deep");
+    switch (typeof value) {
+      case "number":
+      case "bigint": {
+        // A reply that is one number has no field, and is refused as a reply of another variant.
+        const why = trail.length > 0 ? notACount(value, fieldOf(trail)) : null;
+        if (why !== null) throw providerFault(`handle: ${fieldOf(trail)}${why}`);
+        return typeof value === "bigint" ? { $bigint: bigDigits(value) } : value;
+      }
+      case "string":
+      case "boolean":
+        return value;
+      case "object": {
+        if (value === null) return null;
+        if (Array.isArray(value)) {
+          // A hole is no value, not a zero: an array of bytes with one is the mount's fault.
+          const length = value.length;
+          const out = new Array(length);
+          for (let i = 0; i < length; i++) {
+            if (!Object.hasOwn(value, i)) throw badAnswer("an array with a hole");
+            trail.push(i);
+            out[i] = copy(value[i]);
+            trail.pop();
+          }
+          return out;
+        }
+        // A key is copied as it is, onto an object with no prototype, so a key named `__proto__`
+        // is a key like any other. A key that is not well-formed text cannot be sent, and the reply
+        // is the mount's fault; a key changed to make it so could be read as another.
+        const out = Object.create(null);
+        for (const [key, item] of Object.entries(value)) {
+          if (!key.isWellFormed()) throw badAnswer("a key holds a lone surrogate");
+          if (item === undefined) continue;
+          trail.push(key);
+          out[key] = copy(item);
+          trail.pop();
+        }
+        return out;
+      }
+      default:
+        throw badAnswer(`a ${typeof value}`);
+    }
+  };
   try {
-    return copyReply(value, 0);
+    return copy(value);
   } catch (err) {
     throw readingFault(err, "bad answer: it cannot be read: ");
   }
 }
 
-// A reply as the addon reads it: a copy of its plain values. A number must be finite, and a
-// BigInt from 0 to 2^64 - 1 goes as `{"$bigint": "<digits>"}`, since the bridge cannot carry
-// one. The addon then reads each number as its field takes it. A function, a symbol, a BigInt
-// out of range, or a reply nested past any reply's depth is the mount's fault, and so is any
-// value the addon cannot read, so no answer of a mount can end the run or the process.
-function copyReply(value, depth) {
-  if (depth > 16) throw badAnswer("nested too deep");
-  switch (typeof value) {
-    case "number":
-      if (!Number.isFinite(value)) throw badAnswer(`the number ${value}`);
-      return value;
-    case "bigint":
-      if (value < 0n || value > U64_MAX) throw badAnswer(`the number ${value}`);
-      return { $bigint: value.toString() };
-    case "string":
-    case "boolean":
-      return value;
-    case "object": {
-      if (value === null) return null;
-      if (Array.isArray(value)) {
-        // A hole is no value, not a zero: an array of bytes with one is the mount's fault.
-        const out = new Array(value.length);
-        for (let i = 0; i < value.length; i++) {
-          if (!Object.hasOwn(value, i)) throw badAnswer("an array with a hole");
-          out[i] = copyReply(value[i], depth + 1);
-        }
-        return out;
-      }
-      // A key is copied as it is, onto an object with no prototype, so a key named `__proto__`
-      // is a key like any other. A key that is not well-formed text cannot be sent, and the reply
-      // is the mount's fault; a key changed to make it so could be read as another.
-      const out = Object.create(null);
-      for (const [key, item] of Object.entries(value)) {
-        if (!key.isWellFormed()) throw badAnswer("a key holds a lone surrogate");
-        if (item !== undefined) out[key] = copyReply(item, depth + 1);
-      }
-      return out;
-    }
-    default:
-      throw badAnswer(`a ${typeof value}`);
-  }
+// A field of a reply as a fault names it, such as `DirPage.entries[3].ino`.
+function fieldOf(trail) {
+  return shortened(trail.map((key) => (typeof key === "number" ? `[${key}]` : `.${key}`)).join("").slice(1));
 }
 
-// A path's inode number: the low 53 bits of the SHA-256 of its path, little-endian, or 1 where
+// What keeps `value` from being a count of a mount's answer, a whole number from 0 to 2^64 - 1, in
+// words that follow the field's name, or null for a count. A number past 2^53 - 1 may be another
+// than the one the mount meant, so a larger count is given as a BigInt. An open's handle has no
+// larger one, since every later request carries it as a number.
+function notACount(value, field) {
+  if (typeof value === "bigint") {
+    return value >= 0n && value <= U64_MAX ? null : ` is from 0 to 2^64 - 1, not ${described(value)}`;
+  }
+  if (typeof value !== "number") return ` is a count, not ${described(value)}`;
+  if (!Number.isInteger(value) || value < 0) return ` is a whole number from 0, not ${described(value)}`;
+  if (value <= LAST_COUNT) return null;
+  const instead = field === "Opened.handle" ? "Give a smaller one." : "Give it as a BigInt.";
+  return ` is ${described(value)}, past 2^53 - 1, where a number is not exact. ${instead}`;
+}
+
+// A path's inode number, from the SHA-256 of the path: its low 53 bits, little-endian, or 1 where
 // those are 0. A number holds an integer exactly up to 53 bits, and Python computes the same.
-function pathIno(pathKey) {
-  const digest = crypto.createHash("sha256").update(pathKey, "utf8").digest();
+function digestIno(digest) {
   return (digest[6] & 0x1f) * 2 ** 48 + digest.readUIntLE(0, 6) || 1;
+}
+
+function pathIno(pathKey) {
+  return digestIno(crypto.createHash("sha256").update(pathKey, "utf8").digest());
 }
 
 // Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", as Python's
@@ -826,7 +850,8 @@ function isDirKind(info, what = "a stat") {
     throw new TypeError(`${what} names its kind as kind, "file" or "dir", not fileType`);
   }
   if (kind === undefined) throw new TypeError(`${what} names its kind, "file" or "dir"`);
-  throw new TypeError(`${what}'s kind is "file" or "dir", not ${JSON.stringify(kind)}`);
+  const shown = typeof kind === "string" ? quotedShort(kind) : described(kind);
+  throw new TypeError(`${what}'s kind is "file" or "dir", not ${shown}`);
 }
 
 // A stat names a kind, a size, and a time, as Python's `Stat` does. The adapter makes the rest:
@@ -849,21 +874,18 @@ function makeStat(info, ino) {
   };
 }
 
-// One page of a folder's listing. Only the page's own names are given their inode numbers, each
-// hashed from its path, so a listing of n names costs n hashes however many pages it takes.
-function buildDirPage(dirPath, items, cursor, maxEntries, inoOf) {
-  const all = items || [];
+// One page of a folder's listing, from where the cursor stands. Only the page's own entries are
+// checked and given their inode numbers, each hashed from its path, so a long listing is paid
+// for a page at a time, and a listing of n names costs n hashes however many pages it takes.
+function buildDirPage(listing, cursor, maxEntries, inoOf) {
   const start = cursor ? Number(cursor) || 0 : 0;
-  const page = all.slice(start, start + maxEntries).map((entry) => {
-    const childPath = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
-    return {
-      name: entry.name,
-      file_type: isDirKind(entry) ? "Directory" : "RegularFile",
-      ino: inoOf(childPath),
-    };
-  });
-  const next = start + page.length < all.length ? String(start + page.length) : null;
-  return { DirPage: { entries: page, next_cursor: next } };
+  const end = Math.min(start + maxEntries, listing.length);
+  const entries = listing.checkedPage(start, end).map((entry) => ({
+    name: entry.name,
+    file_type: isDirKind(entry) ? "Directory" : "RegularFile",
+    ino: inoOf(entry.name),
+  }));
+  return { DirPage: { entries, next_cursor: end < listing.length ? String(end) : null } };
 }
 
 // A path of a request, as the provider is given it. A provider may join the path onto a folder of
@@ -928,7 +950,8 @@ function checkedStat(st) {
   if (copy.kind !== undefined || copy.fileType === undefined) refuseOtherKeys(copy, STAT_KEYS, "a stat");
   isDirKind(copy);
   for (const key of ["size", "mtimeNs"]) {
-    if (copy[key] === null) throw new TypeError(`a stat's ${key} is a count, not null`);
+    const why = copy[key] === undefined ? null : notACount(copy[key]);
+    if (why !== null) throw new TypeError(`a stat's ${key}${why}`);
   }
   const size = copy.size ?? 0;
   if (typeof size === "bigint" ? size >= 2n ** 63n : size >= 2 ** 63) {
@@ -968,6 +991,7 @@ function readAnswer(name, value, check) {
 function answered(name, value) {
   const errno = errnoName(value);
   if (errno !== undefined) throw fsErr(`${name} returned ${errno}`, errno);
+  if (errnoBrand(value) !== undefined) throw providerFault(`${name}: returned ${unknownWords(errnoBrand(value))}`);
   const like = lookalikeErrno(value, name !== "read");
   if (like !== undefined) {
     throw providerFault(
@@ -1019,40 +1043,20 @@ function namesErrno(text) {
   return Object.hasOwn(Errno, text) && errnoName(Errno[text]) !== undefined;
 }
 
-// A value as a fault names it: its type, and a short form of a number, a string, or a boolean.
-// Text, a long number, and a type's name are cut, so a reason that names one fits the record.
-function described(value) {
-  switch (typeof value) {
-    case "string":
-      return `the text ${quotedShort(value)}`;
-    case "number":
-    case "bigint":
-    case "boolean":
-      return `the ${typeof value} ${shortened(String(value))}`;
-    case "object":
-      return value === null ? "null" : `an object of type ${shortened(String(kindOf(value)))}`;
-    case "undefined":
-      return "nothing";
-    default:
-      return `a ${typeof value}`;
-  }
-}
-
-// `text`, as a reason names it: its first 40 characters, and "..." when it is longer.
-function shortened(text) {
-  return text.length > 40 ? `${text.slice(0, 40)}...` : text;
-}
-
-// `text` quoted as JSON, its first 40 characters and "..." when the quoted text is longer than
-// 44, so a text of escapes is cut as any other.
-function quotedShort(text) {
-  const quoted = JSON.stringify(text);
-  return quoted.length > 44 ? `${quoted.slice(0, 40)}..."` : quoted;
-}
-
 // A fault of the provider's, whose message is the reason the record keeps.
 function providerFault(reason) {
   return Object.assign(fsErr(reason, "EIO"), { [FAULT]: true });
+}
+
+// An adapter's own answer as the addon reads it. A read's bytes go to the addon as the Buffer
+// they are, and it copies them before the file can change.
+function replyOf(value) {
+  return Buffer.isBuffer(value.Bytes) ? value : toWire(value);
+}
+
+// Whether `p` is `pathKey` or a path under it.
+function isUnder(p, pathKey) {
+  return p.startsWith(pathKey) && (p.length === pathKey.length || p[pathKey.length] === "/");
 }
 
 // The folder that holds `pathKey`, a path of the mount.
@@ -1061,18 +1065,44 @@ function parentOf(pathKey) {
   return at <= 0 ? "/" : pathKey.slice(0, at);
 }
 
+// How many entries a listing's first check reads, as many as the engine asks for in a page.
+const FIRST_ENTRIES = 256;
+
 // A listing, as Python takes one: an array of entries, each a name and a kind and no other key.
 // A name is the program's own name for the file. It is not empty, `.`, or `..`, holds no `/` and
 // no NUL, is whole UTF-16, is at most 255 bytes as UTF-8, and is in the listing once. Each entry
-// is read as a stat is, by its own keys alone, and the listing it returns holds those copies. A
-// hole in the array is no entry, and never one a change to `Object.prototype` lends.
-function checkedList(items) {
-  if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${described(items)}`);
-  const seen = new Set();
-  const out = [];
-  for (let i = 0; i < items.length; i++) {
-    if (!Object.hasOwn(items, i)) throw new TypeError("a listing with a hole has no entry there");
-    const raw = items[i];
+// is read as a stat is, by its own keys alone, and the listing keeps those copies. A hole in the
+// array is no entry, and never one a change to `Object.prototype` lends.
+//
+// The array is copied when it comes, so a provider may go on with its own. Its entries are checked
+// in their order as pages reach them, since checking a long listing at once would hold the event
+// loop, and one that is wrong is the mount's fault at the page that holds it.
+class Listing {
+  constructor(items) {
+    if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${described(items)}`);
+    this.length = items.length;
+    this.items = new Array(this.length);
+    for (let i = 0; i < this.length; i++) if (Object.hasOwn(items, i)) this.items[i] = items[i];
+    this.names = new Set();
+    this.checked = 0;
+    this._checkTo(Math.min(this.length, FIRST_ENTRIES));
+  }
+
+  // The entries from `start` up to `end`, checked, as every one before them is.
+  checkedPage(start, end) {
+    this._checkTo(end);
+    return this.items.slice(start, end);
+  }
+
+  _checkTo(end) {
+    for (; this.checked < end; this.checked += 1) {
+      this.items[this.checked] = this._checkedEntry(this.checked);
+    }
+  }
+
+  _checkedEntry(i) {
+    if (!Object.hasOwn(this.items, i)) throw new TypeError("a listing with a hole has no entry there");
+    const raw = this.items[i];
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
       throw new TypeError(`a listing's entry is { name, kind }, not ${described(raw)}`);
     }
@@ -1080,8 +1110,10 @@ function checkedList(items) {
     refuseOtherKeys(entry, ENTRY_KEYS, "a listing's entry");
     isDirKind(entry, "a listing's entry");
     const name = entry.name;
+    if (typeof name !== "string") {
+      throw new TypeError(`a listing's entry has a name that is text, not ${described(name)}`);
+    }
     if (
-      typeof name !== "string" ||
       name === "" ||
       name === "." ||
       name === ".." ||
@@ -1089,15 +1121,288 @@ function checkedList(items) {
       name.includes("\0") ||
       !name.isWellFormed() ||
       Buffer.byteLength(name, "utf8") > 255 ||
-      seen.has(name)
+      this.names.has(name)
     ) {
-      const shown = typeof name === "string" ? quotedShort(name) : JSON.stringify(name);
-      throw new TypeError(`a listing's entry has the name ${shown}`);
+      throw new TypeError(`a listing's entry has the name ${quotedShort(name)}`);
     }
-    seen.add(name);
-    out.push(entry);
+    this.names.add(name);
+    return entry;
   }
-  return out;
+}
+
+const checkedList = (items) => new Listing(items);
+
+// The most folders deep a name may lead before a file that moves is given a new one. No path a
+// program can spell is as deep, so only a file moved into place after place reaches it.
+const DEEPEST_NAME = 2048;
+
+// One part of a name files go by, under the parts before it. It is kept while a file goes by the
+// name it ends, or by a longer one that begins with it.
+class NamePart {
+  constructor(over, part) {
+    this.over = over;
+    this.part = part;
+    this.parts = new Map();
+    // How many entries, open files, and longer names keep this one.
+    this.held = 0;
+    this.deep = over === null ? 0 : over.deep + 1;
+    // The hash of the whole name to here, so a number costs what comes after it alone.
+    this.hashed = over === null ? crypto.createHash("sha256") : over.hashed.copy().update(`/${part}`, "utf8");
+    // The entry that waits for a file, at the path whose own name this is.
+    this.waits = null;
+    // How many names were made from this one for other files at its path.
+    this.copies = 0;
+  }
+
+  // The number of the file whose name is this one with `rest` after it.
+  number(rest = "") {
+    return digestIno(this.hashed.copy().update(rest, "utf8").digest());
+  }
+
+  // The name that is this one with `rest` after it, if a file goes by it or under it, or null.
+  find(rest) {
+    let name = this;
+    for (const part of rest.split("/").slice(1)) {
+      name = name.parts.get(part);
+      if (name === undefined) return null;
+    }
+    return name;
+  }
+}
+
+// One part of a path that has an entry, or that leads to one. The entry gives the file there a
+// name that is not the path's own. `own` is the path's own name while the entry waits for a file.
+// An entry made for a path with no file is dropped once that name is free.
+class Spot {
+  constructor(over, part) {
+    this.over = over;
+    this.part = part;
+    this.spots = new Map();
+    this.name = null;
+    this.own = null;
+  }
+}
+
+// Gives each file one number for as long as the program can tell it apart: across a rename of the
+// file or of a folder over it, and while it is open after its path is gone.
+//
+// A number is a hash of the file's name, which is the path it was first seen at. So a file that
+// never moves needs no entry here, and neither does what is under a folder that moved: it goes by
+// the folder's name. An entry is held for a file or a folder that moved, and for a path whose own
+// name a file that moved or an open file still goes by. It is dropped once no file and no open
+// file needs it.
+//
+// Names and paths are each a tree of their parts, so a program that moves one folder over and over
+// costs each call no more than the parts of its own path.
+class Inodes {
+  constructor() {
+    this._names = new NamePart(null, "");
+    this._spots = new Spot(null, "");
+    this._renewed = 0;
+    // Each open file's path, `null` once it has none, and its name.
+    this._open = new Map();
+  }
+
+  // How many entries, names, and open files the table holds.
+  get size() {
+    const under = (map, key) => [...map.values()].reduce((sum, one) => sum + 1 + under(one[key], key), 0);
+    return under(this._spots.spots, "spots") + under(this._names.parts, "parts") + this._open.size;
+  }
+
+  // The number of the file at `path`, which is there.
+  of(path) {
+    const [name, rest] = this._name(path, true);
+    return name === this._names ? pathIno(rest) : name.number(rest);
+  }
+
+  // The number of the file at `path`, which `handle` now holds open.
+  opened(handle, path) {
+    this.closed(handle);
+    const name = this._keep(...this._name(path, true));
+    this._open.set(handle, { path, name });
+    return name.number();
+  }
+
+  // The number of `entry` in the folder `handle` holds open.
+  inOpen(handle, entry) {
+    const { path, name } = this._open.get(handle);
+    if (path === null) return name.number(`/${entry}`);
+    return this.of(`${path === "/" ? "" : path}/${entry}`);
+  }
+
+  closed(handle) {
+    const held = this._open.get(handle);
+    if (held === undefined) return;
+    this._open.delete(handle);
+    this._letGo(held.name);
+  }
+
+  // The file or the empty folder at `path` was removed.
+  removed(path) {
+    this._leave(path);
+    this._settle(path);
+  }
+
+  // What was at `src` is now at `dst`, in place of what was there.
+  renamed(src, dst) {
+    if (src === dst) return;
+    let [name, rest] = this._name(src, true);
+    if (name.deep + rest.split("/").length - 1 > DEEPEST_NAME) {
+      // Nothing else goes by a name with a NUL, which no path can hold.
+      this._renewed += 1;
+      [name, rest] = [this._names, `/\0${this._renewed}`];
+    }
+    // Held while its entry moves, so the name is not given to a file made at `src` later.
+    name = this._keep(name, rest);
+    this._leave(dst);
+    let moved = this._cut(src);
+    for (const held of this._open.values()) {
+      if (held.path !== null && isUnder(held.path, src)) held.path = dst + held.path.slice(src.length);
+    }
+    const [ownName, ownRest] = this._name(dst, false);
+    const isOwn = ownName.find(ownRest) === name;
+    if (moved === null && !isOwn) moved = new Spot(null, "");
+    if (moved !== null) {
+      const before = moved.name;
+      moved.name = null;
+      if (!isOwn) {
+        name.held += 1;
+        moved.name = name;
+      }
+      if (moved.name !== null || moved.spots.size > 0) this._graft(dst, moved);
+      if (before !== null) this._letGo(before);
+    }
+    this._settle(src);
+    this._letGo(name);
+  }
+
+  // What the file at `path` goes by: the name of the nearest entry over it, and the rest of the
+  // path after it. With `used`, a file is there.
+  _name(path, used) {
+    let spot = this._spots;
+    if (spot.spots.size === 0) return [this._names, path];
+    let nearest = null;
+    let [name, rest] = [this._names, path];
+    let at = 0;
+    for (const part of path.split("/").slice(1)) {
+      spot = spot.spots.get(part);
+      if (spot === undefined) break;
+      at += 1 + part.length;
+      if (spot.name !== null) [nearest, name, rest] = [spot, spot.name, path.slice(at)];
+    }
+    if (used && nearest !== null && nearest.own !== null) {
+      nearest.own.waits = null;
+      nearest.own = null;
+    }
+    return [name, rest];
+  }
+
+  // Take the entries at `path` and under it out of the tree, as they are.
+  _cut(path) {
+    let spot = this._spots;
+    for (const part of path.split("/").slice(1)) {
+      spot = spot.spots.get(part);
+      if (spot === undefined) return null;
+    }
+    this._prune(spot);
+    return spot;
+  }
+
+  // Take `spot` out of the tree, and each part over it that then leads to no entry.
+  _prune(spot) {
+    while (spot.over !== null) {
+      const { over } = spot;
+      over.spots.delete(spot.part);
+      spot.over = null;
+      if (over.spots.size > 0 || over.name !== null) return;
+      spot = over;
+    }
+  }
+
+  // Put `spot`, which is in no tree, at `path`, which has no entry at it or under it.
+  _graft(path, spot) {
+    const folders = path.split("/").slice(1);
+    spot.part = folders.pop();
+    let over = this._spots;
+    for (const part of folders) {
+      let under = over.spots.get(part);
+      if (under === undefined) over.spots.set(part, (under = new Spot(over, part)));
+      over = under;
+    }
+    over.spots.set(spot.part, spot);
+    spot.over = over;
+  }
+
+  // No file is at `path` or under it any more, but for those held open.
+  _leave(path) {
+    for (const held of this._open.values()) {
+      if (held.path !== null && isUnder(held.path, path)) held.path = null;
+    }
+    const left = this._cut(path);
+    const under = left === null ? [] : [left];
+    const names = [];
+    while (under.length > 0) {
+      const spot = under.pop();
+      under.push(...spot.spots.values());
+      if (spot.name !== null) names.push(spot.name);
+      if (spot.own !== null) spot.own.waits = null;
+      spot.name = spot.own = null;
+    }
+    for (const name of names) this._letGo(name);
+  }
+
+  // Give `path`, which has no file and no entry, a name of its own for a file made there later,
+  // while another file goes by the one it would have.
+  _settle(path) {
+    const [name, rest] = this._name(path, false);
+    const taken = name.find(rest);
+    if (taken === null || taken.over === null) return;
+    const beside = taken.over;
+    let part;
+    do {
+      taken.copies += 1;
+      part = `${taken.part}\0${taken.copies}`;
+    } while (beside.parts.has(part));
+    const spot = new Spot(null, "");
+    spot.name = this._keep(beside, `/${part}`);
+    spot.own = taken;
+    taken.waits = spot;
+    this._graft(path, spot);
+  }
+
+  // The name that is `name` with `rest` after it, kept for one more.
+  _keep(name, rest) {
+    for (const part of rest.split("/").slice(1)) {
+      let under = name.parts.get(part);
+      if (under === undefined) {
+        name.parts.set(part, (under = new NamePart(name, part)));
+        name.held += 1;
+      }
+      name = under;
+    }
+    name.held += 1;
+    return name;
+  }
+
+  // Keep `name` for one fewer. Each part no file goes by any more is dropped, with the entry that
+  // waits at the path whose own name it was.
+  _letGo(name) {
+    const going = [name];
+    while (going.length > 0) {
+      for (let free = going.pop(); free !== null; free = free.over) {
+        free.held -= 1;
+        if (free.held > 0 || free.over === null) break;
+        free.over.parts.delete(free.part);
+        const spot = free.waits;
+        if (spot === null) continue;
+        free.waits = null;
+        spot.own = null;
+        if (spot.name !== null) going.push(spot.name);
+        spot.name = null;
+        if (spot.spots.size === 0) this._prune(spot);
+      }
+    }
+  }
 }
 
 class PathMountAdapter {
@@ -1107,66 +1412,7 @@ class PathMountAdapter {
     this.budget = budget;
     this.nextHandle = 1;
     this.handles = new Map();
-    // The inode numbers of the paths a rename moved a file to, and of those it left, so a file
-    // keeps its number across a rename and a new file at the old path gets a new one.
-    this.inodes = new Map();
-    // The path that holds each of the table's numbers, so it gives no number twice.
-    this.held = new Map();
-  }
-
-  // The inode number of the file at `pathKey`.
-  _ino(pathKey) {
-    const kept = this.inodes.get(pathKey);
-    if (kept !== undefined) return kept;
-    let ino = pathIno(pathKey);
-    if (this.held.has(ino)) {
-      // A file that moved away took this path's own number, so a file here gets one of its own.
-      ino = this._freshIno(pathKey);
-      this._holdIno(pathKey, ino);
-    }
-    return ino;
-  }
-
-  // A number for `pathKey` that the table holds for no path.
-  _freshIno(pathKey) {
-    for (let k = 1; ; k += 1) {
-      const ino = pathIno(`${pathKey}\0${k}`);
-      if (!this.held.has(ino)) return ino;
-    }
-  }
-
-  _holdIno(pathKey, ino) {
-    this.inodes.set(pathKey, ino);
-    this.held.set(ino, pathKey);
-  }
-
-  _dropIno(pathKey) {
-    const ino = this.inodes.get(pathKey);
-    this.inodes.delete(pathKey);
-    if (ino !== undefined && this.held.get(ino) === pathKey) this.held.delete(ino);
-  }
-
-  // Carry the inode numbers of `oldPath`, of what is under it, and of the files open there, to
-  // their new paths, and give `oldPath` a new number for a file made there later.
-  _moveInodes(oldPath, newPath) {
-    const oldPrefix = `${oldPath}/`;
-    const newPrefix = `${newPath}/`;
-    const moved = new Map([[newPath, this._ino(oldPath)]]);
-    for (const [p, ino] of this.inodes) {
-      if (p.startsWith(oldPrefix)) moved.set(newPath + p.slice(oldPath.length), ino);
-    }
-    for (const h of this.handles.values()) {
-      if (!h.removed && h.path.startsWith(oldPrefix)) {
-        moved.set(newPath + h.path.slice(oldPath.length), h.stat.ino);
-      }
-    }
-    for (const p of [...this.inodes.keys()]) {
-      if (p === oldPath || p === newPath || p.startsWith(oldPrefix) || p.startsWith(newPrefix)) {
-        this._dropIno(p);
-      }
-    }
-    for (const [p, ino] of moved) this._holdIno(p, ino);
-    this._holdIno(oldPath, this._freshIno(oldPath));
+    this.inodes = new Inodes();
   }
 
   // A call that changes what a provider holds first checks what Linux checks, with the
@@ -1203,38 +1449,38 @@ class PathMountAdapter {
     return readAnswer(name, value, check);
   }
 
-  async _askAsync(name, args, check = (v) => v) {
-    let value;
+  // The same call in an async run, its answer not checked yet. The answer goes in an object, so
+  // nothing on its way reads a `then` of it.
+  async _askAsync(name, args) {
     try {
-      value = await settled(this.h[name](...args));
+      return { value: await settled(this.h[name](...args)) };
     } catch (err) {
       throw thrownBy(err, `${name}: `);
     }
-    return readAnswer(name, value, check);
   }
 
   // A removed file's open handles keep their bytes for the program but are not written back,
   // so a close does not bring the file back.
-  _markRemoved(pathKey) {
-    const prefix = `${pathKey}/`;
+  _letWritesGo(pathKey) {
     for (const h of this.handles.values()) {
-      if (h.path === pathKey || h.path.startsWith(prefix)) {
-        h.removed = true;
-        h.dirty = false;
-      }
+      if (!isUnder(h.path, pathKey)) continue;
+      h.removed = true;
+      h.dirty = false;
     }
+  }
+
+  _markRemoved(pathKey) {
+    this.inodes.removed(pathKey);
+    this._letWritesGo(pathKey);
   }
 
   // An open file that is renamed takes its writes to its new name. A file the rename replaced
   // is gone, as if removed.
   _markRenamed(oldPath, newPath) {
-    this._moveInodes(oldPath, newPath);
-    this._markRemoved(newPath);
-    const prefix = `${oldPath}/`;
+    this.inodes.renamed(oldPath, newPath);
+    this._letWritesGo(newPath);
     for (const h of this.handles.values()) {
-      if (h.removed) continue;
-      if (h.path === oldPath) h.path = newPath;
-      else if (h.path.startsWith(prefix)) h.path = newPath + h.path.slice(oldPath.length);
+      if (!h.removed && isUnder(h.path, oldPath)) h.path = newPath + h.path.slice(oldPath.length);
     }
   }
 
@@ -1252,12 +1498,11 @@ class PathMountAdapter {
     return h;
   }
 
-  // The open file now holds `len` bytes, which a sync or a close writes unless it was removed.
-  _resized(h, len) {
-    h.len = len;
-    h.held = len;
+  // The open file's bytes changed, which a sync or a close writes unless the file was removed.
+  _changed(h) {
+    h.held = h.bytes.length;
     h.dirty = !h.removed;
-    h.stat.size = len;
+    h.stat.size = h.bytes.length;
   }
 
   _reserveHandleBytes(oldHeld, newHeld) {
@@ -1266,102 +1511,57 @@ class PathMountAdapter {
     }
   }
 
-  // An open file's bytes are the first `len` of `buf`, and the rest of `buf` is zeros, room to
-  // grow into. The first `shared` bytes are also the provider's: the buffer its `read` returned,
-  // or the bytes a sync gave its `write`. They are never changed in place, so a provider may keep
-  // what it was given, and a change to them copies the buffer first.
+  // Make room for the open file `h` to hold `bytes`. The room is the file's from here on, so a
+  // change that then fails gives it back at the close.
+  _reserve(h, bytes) {
+    this._reserveHandleBytes(h.held, bytes);
+    h.held = bytes;
+  }
+
+  // `buf` is the file's bytes, which may be the provider's, and is never changed in place.
   _registerOpened(pathKey, st, buf, fdFlags, wantWrite) {
     const isDir = isDirKind(st);
     this._reserveHandleBytes(0, buf.length);
     const id = this.nextHandle++;
-    const statObj = makeStat({ ...st, size: isDir ? 0 : buf.length }, this._ino(pathKey));
+    const statObj = makeStat({ ...st, size: buf.length }, this.inodes.opened(id, pathKey));
     this.handles.set(id, {
       path: pathKey,
       isDir,
       writable: Boolean(wantWrite && this.writable),
       append: Boolean(fdFlags && fdFlags.append),
-      buf,
-      len: buf.length,
-      shared: buf.length,
+      bytes: new StagedBytes(buf, pathKey),
       held: buf.length,
       dirty: false,
       removed: false,
       stat: statObj,
-      dirEntries: null,
+      listing: null,
     });
     return { Opened: { handle: id, stat: statObj } };
-  }
-
-  // Make `h.buf` hold `need` bytes, and own every byte from `from` on, before a change there.
-  // It grows by doubling, so a file written in small pieces is copied a few times in all, not
-  // once a write. It grows no larger than the bound on staged bytes, which the file's length
-  // never passes. It holds at most twice the file as the file grows, and four times it once the
-  // file is cut, so the open files hold at most about four times that bound together.
-  _makeRoom(h, need, from) {
-    const room = h.buf.length;
-    if (need <= room && from >= h.shared) return;
-    const doubled = Math.min(Math.max(2 * room, 64), this.budget.limitBytes);
-    this._moveTo(h, need <= room ? room : Math.max(need, doubled), h.len);
-  }
-
-  // Copy the file's first `keep` bytes into a new buffer of `size`, zeros after them, that the
-  // provider has never been given.
-  _moveTo(h, size, keep) {
-    const next = Buffer.alloc(size);
-    h.buf.copy(next, 0, 0, keep);
-    h.buf = next;
-    h.shared = 0;
-  }
-
-  // The file's bytes for a sync's `write`, which the provider may keep, in memory that holds
-  // them alone. A buffer that is the file's bytes and nothing more is given as it is, and is not
-  // changed in place after. Any other is copied: a buffer with room would show the provider the
-  // file's later writes, and one a provider's `read` gave may be a slice of memory that holds
-  // other bytes of the process.
-  _syncedBytes(h) {
-    if (h.len !== h.buf.length || !isWhole(h.buf)) return this._copied(h);
-    h.shared = h.len;
-    return h.buf;
-  }
-
-  // The file's bytes for a close's `write`. The adapter lets go of the buffer, so one that holds
-  // the file's bytes alone is given as it is, and any other is copied once, for the same reasons.
-  _closedBytes(h) {
-    return h.len === h.buf.length && isWhole(h.buf) ? h.buf : this._copied(h);
-  }
-
-  // A copy of the file's bytes in a buffer of their own, exactly as long. `Buffer.alloc` never
-  // takes its memory from the pool that small Buffers share.
-  _copied(h) {
-    const out = Buffer.alloc(h.len);
-    h.buf.copy(out, 0, 0, h.len);
-    return out;
   }
 
   _dispatchLocal(kind, p) {
     if (kind === "ReadAt") {
       const h = this._requireHandle(p.handle);
       if (h.isDir) throw fsErr("is a directory", "EISDIR");
-      const start = Math.min(Number(p.offset) || 0, h.len);
-      const end = Math.min(start + Number(p.max_bytes || 0), h.len);
-      return { Bytes: Array.from(h.buf.subarray(start, end)) };
+      const start = Math.min(Number(p.offset) || 0, h.bytes.length);
+      const end = Math.min(start + Number(p.max_bytes || 0), h.bytes.length);
+      return { Bytes: h.bytes.read(start, end) };
     }
     if (kind === "Write") {
       const h = this._changeable(p.handle);
       const chunk = p.data;
       const isAppend = p.target === "Append" || h.append;
       const offset = isAppend
-        ? h.len
+        ? h.bytes.length
         : Number(p.target && p.target.At !== undefined ? p.target.At : 0);
       if (!Number.isSafeInteger(offset) || offset < 0) {
         throw fsErr("invalid write offset", "EINVAL");
       }
-      const nextLen = Math.max(h.len, offset + chunk.length);
-      this._reserveHandleBytes(h.held, nextLen);
-      // A gap between the end of the file and the write is already zeros.
-      this._makeRoom(h, nextLen, offset);
-      chunk.copy(h.buf, offset);
-      this._resized(h, nextLen);
+      // As on a disk, a write of no bytes changes nothing, wherever it is.
+      if (chunk.length === 0) return { Written: 0 };
+      this._reserve(h, Math.max(h.bytes.length, offset + chunk.length));
+      h.bytes.write(chunk, offset);
+      this._changed(h);
       return { Written: chunk.length };
     }
     if (kind === "SetSize") {
@@ -1370,20 +1570,9 @@ class PathMountAdapter {
       if (!Number.isSafeInteger(nextSize) || nextSize < 0) {
         throw fsErr("invalid file size", "EINVAL");
       }
-      this._reserveHandleBytes(h.held, nextSize);
-      if (nextSize >= h.len) {
-        this._makeRoom(h, nextSize, h.len);
-      } else if (4 * nextSize < h.buf.length) {
-        // A file cut to less than a quarter of its buffer gives room back, keeping twice its new
-        // length. A grow doubles the buffer and a cut halves it at the least, so no program can
-        // make each cut and each write after it move the whole file.
-        this._moveTo(h, 2 * nextSize, nextSize);
-      } else if (nextSize < h.shared) {
-        this._moveTo(h, h.buf.length, nextSize);
-      } else {
-        h.buf.fill(0, nextSize, h.len);
-      }
-      this._resized(h, nextSize);
+      this._reserve(h, nextSize);
+      h.bytes.resize(nextSize);
+      this._changed(h);
       return "Unit";
     }
     if (kind === "SetFlags") {
@@ -1403,6 +1592,7 @@ class PathMountAdapter {
       h.held = 0;
     }
     this.handles.clear();
+    this.inodes = new Inodes();
   }
 
   // Any exception that is not the library's own was raised by reading a provider's answer, and
@@ -1414,6 +1604,11 @@ class PathMountAdapter {
       const steps = this._steps(request);
       let next = steps.next();
       while (!next.done) {
+        // A blocking run has nothing to let in between two slices of a copy.
+        if (next.value === PAUSE) {
+          next = steps.next();
+          continue;
+        }
         let got;
         try {
           got = this._ask(...next.value);
@@ -1423,36 +1618,53 @@ class PathMountAdapter {
         }
         next = steps.next(got);
       }
-      return toWire(next.value);
+      return replyOf(next.value);
     } catch (err) {
       throw readingFault(err);
     }
   }
 
-  async dispatchAsync(req) {
+  // `stop` says, by its `now`, that the run was stopped as it waited for this answer. The
+  // provider is asked nothing more then.
+  async dispatchAsync(req, stop) {
     const { request, answer } = requestFor(req, null);
     if (answer) return answer;
     try {
       const steps = this._steps(request);
       let next = steps.next();
       while (!next.done) {
+        if (next.value === PAUSE) await new Promise(setImmediate);
+        if (stop?.now) {
+          stop.cut = true;
+          next = steps.throw(fsErr("interrupted", "ECANCELED"));
+          continue;
+        }
+        if (next.value === PAUSE) {
+          next = steps.next();
+          continue;
+        }
         let got;
         try {
-          got = await this._askAsync(...next.value);
+          // Checked in the step that takes it, since a caller may move a Buffer's memory at any
+          // step before.
+          const [name, args, check = (v) => v] = next.value;
+          const { value } = await this._askAsync(name, args);
+          got = readAnswer(name, value, check);
         } catch (err) {
           next = steps.throw(err);
           continue;
         }
         next = steps.next(got);
       }
-      return toWire(next.value);
+      return replyOf(next.value);
     } catch (err) {
       throw readingFault(err);
     }
   }
 
   // The answer to a request. It yields each call it makes of the provider, as
-  // `[method, args, check]`, and the run, sync or async, makes it and sends back the answer.
+  // `[method, args, check]`, and the run, sync or async, makes it and sends back the answer. It
+  // yields `PAUSE` between two slices of a long copy.
   *_steps(req) {
     const kind = Object.keys(req)[0];
     const p = req[kind];
@@ -1460,13 +1672,14 @@ class PathMountAdapter {
     if (local !== null) return local;
     if (kind === "StatPath") {
       const pathKey = normMountPath(p.path);
-      return { Stat: makeStat(yield ["stat", [pathKey], checkedStatAt(pathKey)], this._ino(pathKey)) };
+      return { Stat: makeStat(yield ["stat", [pathKey], checkedStatAt(pathKey)], this.inodes.of(pathKey)) };
     }
     if (kind === "Open") return yield* this._openSteps(p);
     if (kind === "Sync") {
       const h = this._requireHandle(p.handle);
       if (h.dirty && this.writable) {
-        yield ["write", [h.path, this._syncedBytes(h)]];
+        const bytes = yield* h.bytes.whole();
+        yield ["write", [h.path, bytes]];
         h.dirty = false;
       }
       return "Unit";
@@ -1474,9 +1687,13 @@ class PathMountAdapter {
     if (kind === "Close") {
       const h = this.handles.get(p.handle);
       this.handles.delete(p.handle);
+      this.inodes.closed(p.handle);
       if (h) {
         try {
-          if (h.dirty && p.commit && this.writable) yield ["write", [h.path, this._closedBytes(h)]];
+          if (h.dirty && p.commit && this.writable) {
+            const bytes = yield* h.bytes.whole();
+            yield ["write", [h.path, bytes]];
+          }
         } finally {
           this.budget.release(h.held);
           h.held = 0;
@@ -1490,10 +1707,12 @@ class PathMountAdapter {
       // A folder removed while open lists as gone, and its provider is not asked: a folder
       // made since at the same path is another folder.
       if (h.removed) throw fsErr("removed", "ENOENT");
-      if (!p.cursor || h.dirEntries === null) {
-        h.dirEntries = yield ["list", [h.path], checkedList];
+      if (!p.cursor || h.listing === null) h.listing = yield ["list", [h.path], checkedList];
+      try {
+        return buildDirPage(h.listing, p.cursor, p.max_entries, (name) => this.inodes.inOpen(p.handle, name));
+      } catch (err) {
+        throw readingFault(err, "list: ");
       }
-      return buildDirPage(h.path, h.dirEntries, p.cursor, p.max_entries, (c) => this._ino(c));
     }
     if (kind === "Mkdir") {
       this._requireWritable("mkdir");
@@ -1522,14 +1741,21 @@ class PathMountAdapter {
       return "Unit";
     }
     // A file onto a folder is EISDIR, a folder onto a file ENOTDIR, and a folder onto one that
-    // holds anything ENOTEMPTY. A folder into itself the file layer refuses before this.
+    // holds anything ENOTEMPTY, as is anything onto a folder it is in. A folder into itself the
+    // file layer refuses before this.
     if (kind === "Rename") {
       this._requireWritable("rename");
       const oldPath = normMountPath(p.old_path);
       const newPath = normMountPath(p.new_path);
       const src = yield* this._statOrMissing(oldPath);
-      if (src === null) yield* this._missing(oldPath);
+      if (src === null) {
+        // Linux looks up both folders before it looks for the name.
+        yield* this._parentIsFolder(oldPath);
+        if (parentOf(newPath) !== parentOf(oldPath)) yield* this._parentIsFolder(newPath);
+        throw fsErr("missing", "ENOENT");
+      }
       if (newPath === oldPath) return "Unit";
+      if (oldPath.startsWith(`${newPath}/`)) throw fsErr("folder not empty", "ENOTEMPTY");
       const dst = yield* this._statOrMissing(newPath);
       if (dst === null) {
         // The folder that holds the source is one, since the source is in it.
@@ -1625,91 +1851,33 @@ class PathMountAdapter {
     yield ["write", [pathKey, Buffer.alloc(0)]];
     return this._registerOpened(pathKey, { kind: "file" }, Buffer.alloc(0), fdFlags, true);
   }
-
-}
-
-// The room the rest of the options keep in their text, in characters.
-const OTHER_OPTIONS_ROOM = 1 << 20;
-
-// The most characters the memory mounts and stdin may take together in the options' text. It is
-// one JSON string, which can be no longer than the runtime's longest string, less the room.
-function sendableChars() {
-  return bufferConstants.MAX_STRING_LENGTH - OTHER_OPTIONS_ROOM;
-}
-
-// The characters `bytes` bytes take as base64: four for each three, and four for a last one or
-// two.
-function base64Chars(bytes) {
-  return Math.ceil(bytes / 3) * 4;
-}
-
-// A memory mount's own text beside its files and folders: its keys, and the marks around them.
-const MOUNT_TEXT = '{"kind":"memory","sandboxPath":,"writable":,"dirs":[],"files":[]}'.length;
-
-// What the memory mounts take of the options' text, in characters, from lengths alone: their
-// files' bytes as base64, and the rest of each, its path, its folders, and its files' names.
-function sentByMounts(mounts) {
-  let files = 0;
-  let names = 0;
-  for (const m of mounts) {
-    if (m.kind !== "memory") continue;
-    const { sent } = heldOf(m.source);
-    files += sent.files;
-    names += sent.names + MOUNT_TEXT + JSON.stringify(m.sandboxPath).length + String(m.writable).length;
-  }
-  return { files, names };
-}
-
-// Refuse what `what` would send, as one string, past `limit` characters, before any of its text
-// is built, with words that give each part's size. `sent` gives the memory files' bytes as
-// base64, their names and folders, and stdin as base64, each in characters, and leaves out a
-// part that is not sent.
-function checkSendable(sent, what, limit = sendableChars()) {
-  const { files = 0, names = 0, stdin } = sent;
-  const total = files + names + (stdin ?? 0);
-  if (total <= limit) return;
-  const parts = [];
-  if (names > 0) parts.push(`the memory files' bytes take ${files} as base64`, `their names and folders ${names}`);
-  if (stdin !== undefined) parts.push(parts.length > 0 ? `stdin ${stdin} as base64` : `stdin takes ${stdin} as base64`);
-  const listed =
-    parts.length < 3 ? parts.join(", and ") : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
-  throw invalid(
-    `${what} would send the engine ${total} characters of text, more than the ${limit} that one ` +
-      `JavaScript string may hold beside the other options: ${listed}. Serve a large input or file ` +
-      "from a provider of your own.",
-    RangeError
-  );
 }
 
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
 // keyed by the sandbox path a file event names. The files the path handlers' open handles hold
 // share the run's bound on its writable mounts, which the library resolves and the caller sets
-// on the budget before the run starts. What the memory mounts send, with `stdin`, the input sent
-// beside them, is checked against `limit` characters before any text is built,
-// and refused as what `what` would send. The memory files are left out of `native` until
-// `writeFiles` is called, so the rest of the options can be measured first; `fileChars` is what
-// they will add to the text.
-function prepareMounts(mounts, { stdin, what = "a run", limit } = {}) {
+// on the budget before the run starts. `bytes` holds the memory files' bytes, which go beside the
+// options' text, and each file names its own by their place there.
+function prepareMounts(mounts) {
+  return reading("mounts", () => preparedMounts(mounts));
+}
+
+function preparedMounts(mounts) {
   const budget = new StagingBudget(0);
   const served = new Map();
   const native = [];
-  const memory = [];
-  let fileChars = 0;
-  const given = mounts === undefined || mounts === null ? [] : mounts;
-  if (!Array.isArray(given)) throw invalid("mounts must be an array of Mount");
+  const bytes = [];
+  const given =
+    mounts === undefined || mounts === null ? [] : itemsOf(mounts, "mounts", "mounts must be an array of Mount");
   for (const m of given) {
     if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
   }
-  const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
-  checkSendable({ ...sentByMounts(given), stdin: stdinChars }, what, limit);
   for (const m of given) {
     if (m.kind === "memory") {
       const held = heldOf(m.source);
       const { sandboxPath, writable } = m;
-      const entry = { kind: "memory", sandboxPath, writable, dirs: [...held.dirs], files: [] };
-      native.push(entry);
-      memory.push([entry, held.files]);
-      fileChars += held.sent.fileNames + held.sent.files;
+      const files = [...held.files].map(([name, data]) => [name, bytes.push(data) - 1]);
+      native.push({ kind: "memory", sandboxPath, writable, dirs: [...held.dirs], files });
       continue;
     }
     const adapter =
@@ -1717,25 +1885,15 @@ function prepareMounts(mounts, { stdin, what = "a run", limit } = {}) {
         ? new HandleAdapter((req) => m.source.handle(req))
         : new PathMountAdapter(m.source, m.writable, budget);
     served.set(m.sandboxPath, adapter);
-    native.push({ kind: "served", sandboxPath: m.sandboxPath, writable: m.writable });
+    native.push({ kind: "served", byPath: m.kind === "paths", sandboxPath: m.sandboxPath, writable: m.writable });
   }
-  const writeFiles = () => {
-    for (const [entry, files] of memory) {
-      entry.files = [...files].map(([name, bytes]) => [name, bytes.toString("base64")]);
-    }
-  };
-  return { native, served, budget, fileChars, writeFiles };
+  return { native, served, budget, bytes };
 }
 
 module.exports = {
   MemorySource,
   Mount,
   prepareMounts,
-  checkSendable,
-  sendableChars,
-  OTHER_OPTIONS_ROOM,
-  base64Chars,
-  viewedRange,
-  rangeBytes,
+  viewedBytes,
   useNative,
 };

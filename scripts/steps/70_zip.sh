@@ -37,8 +37,10 @@
 # seaborn's package from its sdist, which holds the licences of the code it vendors,
 # staged beside tier A's, its METADATA its PKG-INFO; reportlab's wheel, without its fonts (their
 # licences are not approved, and reportlab cannot read them from a zip) and, until a
-# later change ships it with Tyler C. Sarna's acknowledgement, without its barcode folder,
-# both by the same --drop; and one empty stand-in packed twice at the zip's top, as
+# later change ships it with Tyler C. Sarna's acknowledgement, without its barcode folder, and
+# without its fontfinder.py, which loads a pickle from the temporary folder and which reportlab
+# removed from its source though the wheel still holds it, each by the same --drop; and one empty
+# stand-in packed twice at the zip's top, as
 # reportlab_mods.py and reportlab_settings.py, which reportlab imports before it would run
 # ~/.reportlab_mods or ~/.reportlab_settings from the home folder as code, so it runs neither.
 # statsmodels: its package as step 59 staged it from the
@@ -53,11 +55,13 @@
 # METADATA their PKG-INFO; and docx/templates/default-docx-template left out, the unpacked source
 # of default.docx, which no module reads.
 # pdfplumber: its pure wheel; pdfminer.six, which it reads PDF files with, from
-# its sdist with its carried patch, which imports cryptography only where AES runs, without its
-# cmap folder (the predefined CJK character maps, read by path; a font that names one and has no
-# ToUnicode table reads as `(cid:N)`); xarray from its sdist, whose licences folder holds the
-# notices of the code it adapts, with its entry_points.txt, as networkx's. Both sdists' METADATA
-# their PKG-INFO.
+# its sdist with its carried patches: one imports cryptography only where AES runs, three are
+# fixes for crafted PDFs that no release has yet (a reference to itself, an image's name that leaves
+# its folder, and slow ASCII85 and LZW data), and one keeps the second of those from asking the disk
+# about each name many times. It goes in without its cmap folder (the predefined CJK
+# character maps, read by path; a font that names one and has no ToUnicode table reads as
+# `(cid:N)`); xarray from its sdist, whose licences folder holds the notices of the code it adapts,
+# with its entry_points.txt, as networkx's. Both sdists' METADATA their PKG-INFO.
 # drawsvg: its pure wheel, whole: its raster, video and colour helpers and its widgets folder stay,
 # so each names the package it lacks (CairoSVG, imageio, pwkit, ipywidgets) as it does natively.
 # cairocffi and CairoSVG, from their sdists (cairocffi's as step 56 unpacked it), staged as
@@ -149,11 +153,11 @@ for dir in "$CP"/cross-build/*; do
 done
 [ -n "$BUILD_PYTHON" ] || die "no build-Python under $CP/cross-build"
 TRIPLE=$(basename "$(dirname "$BUILD_PYTHON")")
-remove "$B/pyyaml-6.0.3" "$B/markupsafe-3.0.4" "$B/networkx-3.7" "$B/seaborn-0.13.2" \
+remove "$B/pyyaml-6.0.5" "$B/markupsafe-3.0.4" "$B/networkx-3.7" "$B/seaborn-0.13.2" \
   "$B/python_docx-1.2.0" "$B/python_pptx-1.0.2" "$B/pdfminer_six-20260107" "$B/xarray-2026.9.0" \
   "$B/cairosvg-2.9.1" "$B/plotly-7.1.0" "$B/folium-0.20.0" "$B/branca-0.8.2" "$B/holidays-0.109" \
   "$B/fpdf2-2.9.0" "$B/pure-install"
-for sdist in pyyaml-6.0.3 markupsafe-3.0.4 networkx-3.7 seaborn-0.13.2 python_docx-1.2.0 \
+for sdist in pyyaml-6.0.5 markupsafe-3.0.4 networkx-3.7 seaborn-0.13.2 python_docx-1.2.0 \
   python_pptx-1.0.2 pdfminer_six-20260107 xarray-2026.9.0 cairosvg-2.9.1 \
   plotly-7.1.0 folium-0.20.0 branca-0.8.2 holidays-0.109 fpdf2-2.9.0; do
   tar -xzf "$(pinned "$sdist.tar.gz")" -C "$B"
@@ -161,7 +165,7 @@ for sdist in pyyaml-6.0.3 markupsafe-3.0.4 networkx-3.7 seaborn-0.13.2 python_do
   patch_tree "$B/$sdist"
 done
 mkdir -p "$B/pure-install"
-cp -R "$B/pyyaml-6.0.3/lib/yaml" "$B/pure-install/yaml"
+cp -R "$B/pyyaml-6.0.5/lib/yaml" "$B/pure-install/yaml"
 cp -R "$B/markupsafe-3.0.4/src/markupsafe" "$B/pure-install/markupsafe"
 cp -R "$B/networkx-3.7/networkx" "$B/pure-install/networkx"
 cp -R "$B/seaborn-0.13.2/seaborn" "$B/pure-install/seaborn"
@@ -251,7 +255,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned et_xmlfile-2.0.0-py3-none-any.whl)" \
   --wheel "$(pinned xlsxwriter-3.2.9-py3-none-any.whl)" \
   --wheel "$(pinned xlrd-2.0.2-py2.py3-none-any.whl)" \
-  --wheel "$(pinned pypdf-6.21.4-py3-none-any.whl)" \
+  --wheel "$(pinned pypdf-7.4.2-py3-none-any.whl)" \
   --wheel "$(pinned defusedxml-0.7.1-py2.py3-none-any.whl)" \
   --wheel "$(pinned beautifulsoup4-4.15.0-py3-none-any.whl)" \
   --wheel "$(pinned soupsieve-4.1.1-py3-none-any.whl)" \
@@ -281,7 +285,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned cloudpickle-3.1.2-py3-none-any.whl)" \
   --wheel "$(pinned threadpoolctl-3.7.0-py3-none-any.whl)" \
   --wheel "$(pinned narwhals-2.27.1-py3-none-any.whl)" \
-  --wheel "$(pinned reportlab-5.0.1-py3-none-any.whl)" \
+  --wheel "$(pinned reportlab-5.2.0-py3-none-any.whl)" \
   --wheel "$(pinned formulaic-1.2.2-py3-none-any.whl)" \
   --wheel "$(pinned interface_meta-2.0.1-py3-none-any.whl)" \
   --wheel "$(pinned wrapt-2.5.2-py3-none-any.whl)" \
@@ -292,9 +296,9 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned imageio-2.38.1-py3-none-any.whl)" \
   --wheel "$(pinned pytz-2026.6-py2.py3-none-any.whl)" \
   --wheel "$(pinned rich-15.0.0-py3-none-any.whl)" \
-  --wheel "$(pinned markdown_it_py-4.3.0-py3-none-any.whl)" \
+  --wheel "$(pinned markdown_it_py-4.4.0-py3-none-any.whl)" \
   --wheel "$(pinned mdurl-0.1.2-py3-none-any.whl)" \
-  --wheel "$(pinned pygments-2.21.0-py3-none-any.whl)" \
+  --wheel "$(pinned pygments-2.21.1-py3-none-any.whl)" \
   --wheel "$(pinned faker-40.54.0-py3-none-any.whl)" \
   --wheel "$(pinned xyzservices-2026.9.1-py3-none-any.whl)" \
   --wheel "$(pinned segno-1.6.6-py3-none-any.whl)" \
@@ -307,9 +311,9 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --metadata "$B/kiwisolver-1.5.1/PKG-INFO=kiwisolver" \
   --metadata "$B/matplotlib-3.11.2/PKG-INFO=matplotlib,mpl_toolkits,pylab" \
   --metadata "$B/contourpy-1.4.0/PKG-INFO=contourpy" \
-  --metadata "$B/lxml-6.1.3/PKG-INFO=lxml" \
+  --metadata "$B/lxml-6.2.1/PKG-INFO=lxml" \
   --metadata "$B/regex-2026.9.29/PKG-INFO=regex" \
-  --metadata "$B/pyyaml-6.0.3/PKG-INFO=yaml" \
+  --metadata "$B/pyyaml-6.0.5/PKG-INFO=yaml" \
   --metadata "$B/markupsafe-3.0.4/PKG-INFO=markupsafe" \
   --metadata "$B/networkx-3.7/PKG-INFO=networkx" \
   --entry-points "$B/networkx-3.7/PKG-INFO" "$B/networkx-3.7/networkx.egg-info/entry_points.txt" \
@@ -342,6 +346,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --drop sklearn/datasets/images \
   --drop reportlab/fonts \
   --drop reportlab/graphics/barcode \
+  --drop reportlab/lib/fontfinder.py \
   --keep statsmodels/datasets/cancer=__init__.py,data.py \
   --keep statsmodels/datasets/ccard=__init__.py,data.py \
   --keep statsmodels/datasets/china_smoking=__init__.py,data.py \
@@ -384,6 +389,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --file "$HERE/recipes/reportlab_start_up_stand_in.py=reportlab_mods.py" \
   --file "$HERE/recipes/reportlab_start_up_stand_in.py=reportlab_settings.py" \
   --file "$HERE/recipes/guest/host/__init__.py=host/__init__.py" \
+  --file "$HERE/recipes/guest/host/_calls.py=host/_calls.py" \
   --file "$HERE/recipes/guest/host/tools.py=host/tools.py" \
   --file "$HERE/recipes/guest/host/display.py=host/display.py" \
   --file "$HERE/recipes/guest/host/figures.py=host/figures.py" \

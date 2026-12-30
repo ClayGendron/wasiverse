@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
 from typing import TYPE_CHECKING, Any, cast
 
+from wasiverse._inodes import _Inodes
 from wasiverse._mount_common import (
     _CHANGE_MAY_STAND,
     _change_returned,
@@ -13,7 +16,6 @@ from wasiverse._mount_common import (
     _kind,
     _normalize_mount_path,
     _oserror_to_errno,
-    _path_ino,
     _shortened,
     _validate_stat,
 )
@@ -55,6 +57,26 @@ _OPEN_TAKES = "where it returns an (int, Stat) pair or an Errno"
 _LIST_TAKES = "where it returns (entries, cursor), each entry a (name, kind) pair, or an Errno"
 
 
+# The most bytes a file holds on Linux, and so its largest size and the offset of its end.
+_LARGEST_FILE = 2**63 - 1
+
+
+def _past_the_largest_file(seq: int, req: dict[str, Any]) -> dict[str, Any] | None:
+    """The answer to a request for bytes past the largest file, or `None` for any other. A
+    program names an offset and a size in 64 bits, and may seek anywhere. No provider is asked
+    such a request, as Linux asks no file system one: a read there finds the file's end, and a
+    write or a change of size is EFBIG. So a provider's offsets and sizes all fit an `off_t`."""
+    op = req["op"]
+    if op == "read_at" and int(req["offset"]) > _LARGEST_FILE:
+        return {"seq": seq, "kind": "fs", "reply": "bytes", "data": b""}
+    if op == "set_size" and int(req["size"]) > _LARGEST_FILE:
+        return _err_reply(seq, Errno.EFBIG)
+    if op == "write" and not req["append"]:
+        if int(req["offset"]) + len(req["data"]) > _LARGEST_FILE:
+            return _err_reply(seq, Errno.EFBIG)
+    return None
+
+
 def _items(value: Any) -> str:
     """`value` as a reason names it: a tuple or a list by its length, any other by its type."""
     if isinstance(value, (tuple, list)):
@@ -78,8 +100,25 @@ def _listed_page(res: Any) -> tuple[list[tuple[Any, Any]], Any] | str:
     for entry in entries:
         if not _is_pair(entry):
             return f"returned an entry of {_items(entry)}, {_LIST_TAKES}"
-        listed.append((entry[0], entry[1]))
+        name, what = entry
+        if not isinstance(name, str) or not isinstance(what, str):
+            return f"returned an entry of ({_kind(name)}, {_kind(what)}), {_LIST_TAKES}"
+        if not _is_unicode(name):
+            return f"returned the name {_shortened(ascii(name))}, which is not valid Unicode"
+        listed.append((name, what))
+    if cursor is not None and not (isinstance(cursor, str) and _is_unicode(cursor)):
+        given = "text that is not valid Unicode" if isinstance(cursor, str) else _kind(cursor)
+        return f"returned {given} as the cursor, {_LIST_TAKES}"
     return listed, cursor
+
+
+def _is_unicode(text: str) -> bool:
+    """Whether `text` can be written in UTF-8, as a name from a disk with odd bytes cannot."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
@@ -94,15 +133,20 @@ def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
             return f"returned {_items(res)}, {_OPEN_TAKES}"
         if not isinstance(res[0], int) or isinstance(res[0], bool):
             return f"returned a pair whose handle is {_kind(res[0])}, {_OPEN_TAKES}"
+        if not 0 <= res[0] < 2**64:
+            handle = _shortened(f"{int(res[0])}")
+            return f"returned the handle {handle}, where a handle is from 0 to 2**64 - 1"
         return None
     if op == "read_at":
         if isinstance(res, (bytes, bytearray, memoryview)):
             return None
         return f"returned {kind}, where it returns bytes or an Errno"
     if op == "readlink":
-        return (
-            None if isinstance(res, str) else f"returned {kind}, where it returns a str or an Errno"
-        )
+        if not isinstance(res, str):
+            return f"returned {kind}, where it returns a str or an Errno"
+        if not _is_unicode(res):
+            return f"returned the target {_shortened(ascii(res))}, which is not valid Unicode"
+        return None
     if op == "write":
         given = len(req["data"])
         if isinstance(res, bool):
@@ -120,6 +164,22 @@ def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
     return _change_returned(res)
 
 
+def _opened_handle(op: str, res: Any) -> int | None:
+    """The handle in `res`, what a provider's method `op` returned, if that is an open's."""
+    if op != "open" or not _is_pair(res):
+        return None
+    handle = res[0]
+    return int(handle) if isinstance(handle, int) and not isinstance(handle, bool) else None
+
+
+def _failed(seq: int, e: Exception) -> dict[str, Any]:
+    """The answer for a provider's method that raised `e`."""
+    code = _oserror_to_errno(e) if isinstance(e, OSError) else None
+    if code is not None:
+        return _err_reply(seq, code)
+    return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
+
+
 class _HandleMountAdapter:
     """Direct 18-operation dispatcher for a mount whose provider answers by handle."""
 
@@ -128,72 +188,7 @@ class _HandleMountAdapter:
         self.provider = cast("HandleFileProvider", mount.source)
         self.guest = mount.sandbox_path
         self.writable = mount.writable
-        # The path each open handle names, where it was opened or where a rename moved it.
-        self._opened_at: dict[int, str] = {}
-        # The inode numbers of the paths a rename moved a file to, and of those it left, as the
-        # path adapter keeps them, so a file keeps its number across a rename and a new file at
-        # the old path gets a new one. Any other path's number is made from its full path, the
-        # same number a stat by path gives.
-        self._inos: dict[str, int] = {}
-        self._held: dict[int, str] = {}
-        # The number each handle keeps whose file a rename replaced, so the open file keeps its
-        # own, as on a disk, while its path takes the moved file's.
-        self._replaced: dict[int, int] = {}
-
-    def _taken(self, ino: int) -> bool:
-        """Whether a path or an open file the table holds has the number `ino`."""
-        return ino in self._held or ino in self._replaced.values()
-
-    def _ino(self, path: str) -> int:
-        """The inode number of the file at `path`."""
-        ino = self._inos.get(path)
-        if ino is not None:
-            return ino
-        ino = _path_ino(path)
-        if self._taken(ino):
-            ino = self._fresh_ino(path)
-            self._hold_ino(path, ino)
-        return ino
-
-    def _fresh_ino(self, path: str) -> int:
-        """A number for `path` that the table holds for no path and no open file."""
-        k = 1
-        while self._taken(ino := _path_ino(f"{path}\x00{k}")):
-            k += 1
-        return ino
-
-    def _hold_ino(self, path: str, ino: int) -> None:
-        self._inos[path] = ino
-        self._held[ino] = path
-
-    def _moved(self, src: str, dst: str) -> None:
-        """Carry the inode numbers of `src`, of what is under it, and of the handles open there
-        to their new paths, give `src` a new number for a file made there later, and move the
-        path each of those handles names. A rename of a path onto itself changes nothing, as on
-        Linux, so every number stays."""
-        if src == dst:
-            return
-        src_prefix = f"{src}/"
-        dst_prefix = f"{dst}/"
-        # A file open at `dst`, or under it, that the move replaces keeps the number it had.
-        for handle, at in self._opened_at.items():
-            if (at == dst or at.startswith(dst_prefix)) and handle not in self._replaced:
-                self._replaced[handle] = self._ino(at)
-        moved = {dst: self._ino(src)}
-        for path in [*self._inos, *self._opened_at.values()]:
-            if path.startswith(src_prefix):
-                moved[dst + path[len(src) :]] = self._ino(path)
-        for path in list(self._inos):
-            if path in (src, dst) or path.startswith((src_prefix, dst_prefix)):
-                ino = self._inos.pop(path)
-                if self._held.get(ino) == path:
-                    del self._held[ino]
-        for path, ino in moved.items():
-            self._hold_ino(path, ino)
-        self._hold_ino(src, self._fresh_ino(src))
-        for handle, at in self._opened_at.items():
-            if at == src or at.startswith(src_prefix):
-                self._opened_at[handle] = dst + at[len(src) :]
+        self._inodes = _Inodes()
 
     def _invoke_op(self, req: dict[str, Any]) -> tuple[str, str, Any]:
         op: str = req["op"]
@@ -241,21 +236,19 @@ class _HandleMountAdapter:
             )
         if op == "stat_handle":
             handle = int(req["handle"])
-            return op, self._opened_at.get(handle, ""), p.stat_handle(handle)
+            return op, "", p.stat_handle(handle)
         if op == "sync":
             return op, "", p.sync(int(req["handle"]), data_only=bool(req["data_only"]))
         if op == "close":
-            handle = int(req["handle"])
-            self._opened_at.pop(handle, None)
-            self._replaced.pop(handle, None)
-            return op, "", p.close(handle, commit=bool(req["commit"]))
+            handle, commit = int(req["handle"]), bool(req["commit"])
+            self._inodes.closed(handle)
+            # Said just before the provider is reached, so whoever was cut short here knows
+            # whether to ask again.
+            req["asked"] = True
+            return op, "", p.close(handle, commit=commit)
         if op == "readdir_page":
             handle = int(req["handle"])
-            return (
-                op,
-                self._opened_at.get(handle, ""),
-                p.readdir_page(handle, req["cursor"], int(req["max_entries"])),
-            )
+            return op, "", p.readdir_page(handle, req["cursor"], int(req["max_entries"]))
         if op == "stat_path":
             return op, path, p.stat_path(path, follow_symlinks=bool(req["follow_symlinks"]))
         if op == "mkdir":
@@ -282,7 +275,9 @@ class _HandleMountAdapter:
         if wrong is not None:
             return _err_reply(seq, Errno.EIO, is_fault=True, message=f"{op}: {wrong}")
         if op == "rename":
-            self._moved(path, _normalize_mount_path(req["new_path"]))
+            self._inodes.renamed(path, _normalize_mount_path(req["new_path"]))
+        if op in ("remove", "rmdir"):
+            self._inodes.removed(path)
         if op == "open":
             handle, stat_obj = res
             st = _validate_stat(stat_obj, path=path)
@@ -290,8 +285,7 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(stat_obj).__name__}"
                 )
-            st["ino"] = self._ino(path)
-            self._opened_at[int(handle)] = path
+            st["ino"] = self._inodes.opened(int(handle), path)
             return {"seq": seq, "kind": "fs", "reply": "opened", "handle": int(handle), "stat": st}
         if op == "read_at":
             return {"seq": seq, "kind": "fs", "reply": "bytes", "data": bytes(res)}
@@ -303,15 +297,16 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
                 )
-            kept = self._replaced.get(int(req["handle"])) if op == "stat_handle" else None
-            st["ino"] = self._ino(path) if kept is None else kept
+            held = self._inodes.of_open(int(req["handle"])) if op == "stat_handle" else None
+            st["ino"] = self._inodes.of(path) if held is None else held
             return {"seq": seq, "kind": "fs", "reply": "stat", "stat": st}
         if op == "readdir_page":
             listed = _listed_page(res)
             if isinstance(listed, str):
                 return _err_reply(seq, Errno.EIO, is_fault=True, message=f"{op}: {listed}")
             entries, next_cursor = listed
-            norm = [(n, k, self._ino(f"{path.rstrip('/')}/{n}")) for n, k in entries]
+            handle = int(req["handle"])
+            norm = [(n, k, self._inodes.in_open(handle, n)) for n, k in entries]
             return {
                 "seq": seq,
                 "kind": "fs",
@@ -324,36 +319,92 @@ class _HandleMountAdapter:
         return {"seq": seq, "kind": "fs", "reply": "unit"}
 
     def handle_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
-        op = req["op"]
+        past = _past_the_largest_file(seq, req)
+        if past is not None:
+            return past
+        op, res = req["op"], None
+        left: BaseException | None = None
+        # A signal's handler may raise at any call made here, and not between the provider's
+        # return and the store of what it gave, nor between a good answer and its return. An
+        # `Exception` of it cannot be told from the provider's own, so it is taken for that.
         try:
-            op, path, res = self._invoke_op(req)
-            if inspect.isawaitable(res):
-                close = getattr(res, "close", None)
-                if callable(close):
-                    close()
-                return _err_reply(
-                    seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
-                )
-            return self._encode_result(seq, op, path, res, req)
-        except OSError as e:
-            code = _oserror_to_errno(e)
-            if code is not None:
-                return _err_reply(seq, code)
-            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
-        except Exception as e:
-            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
+            try:
+                op, path, res = self._invoke_op(req)
+                if inspect.isawaitable(res):
+                    close = getattr(res, "close", None)
+                    if callable(close):
+                        close()
+                    return _err_reply(
+                        seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
+                    )
+                reply = self._encode_result(seq, op, path, res, req)
+            except Exception as e:
+                if op == "close" and "asked" not in req:
+                    raise
+                reply = _failed(seq, e)
+            if op != "open" or "errno" not in reply:
+                return reply
+        except BaseException as exc:
+            left = exc
+        # The program is never told of a file this opened, so it is closed, and its provider is
+        # asked once. What comes before that is a signal's handler's, so the close is tried again.
+        # No call stands before the `try`, where a handler could raise.
+        told: dict[str, bool] = {}
+        tries = 8
+        while tries and not told:
+            tries -= 1
+            try:
+                self._let_go_of_opened(op, res, told)
+                tries = 0
+            except BaseException as exc:
+                if left is None and not (told and isinstance(exc, Exception)):
+                    left = exc
+        try:
+            if left is not None:
+                raise left
+        finally:
+            left = None  # its traceback holds this frame
+        return reply
 
     async def handle_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
-        op = req["op"]
+        past = _past_the_largest_file(seq, req)
+        if past is not None:
+            return past
+        op, res = req["op"], None
         try:
             op, path, res = self._invoke_op(req)
             if inspect.isawaitable(res):
                 res = await res
-            return self._encode_result(seq, op, path, res, req)
-        except OSError as e:
-            code = _oserror_to_errno(e)
-            if code is not None:
-                return _err_reply(seq, code)
-            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
+            reply = self._encode_result(seq, op, path, res, req)
         except Exception as e:
-            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
+            if op == "close" and "asked" not in req:
+                raise
+            reply = _failed(seq, e)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                closing = self._let_go_of_opened(op, res, {})
+                if inspect.isawaitable(closing):
+                    asyncio.ensure_future(closing)
+            raise
+        if op == "open" and "errno" in reply:
+            with contextlib.suppress(Exception):
+                closing = self._let_go_of_opened(op, res, {})
+                if inspect.isawaitable(closing):
+                    await closing
+        return reply
+
+    def let_go_of(self, reply: dict[str, Any]) -> None:
+        """Close the file that `reply`, an answer the program never gets, says was opened."""
+        if reply.get("reply") == "opened":
+            self._let_go_of_opened("open", (reply["handle"], None), {})
+
+    def _let_go_of_opened(self, op: str, res: Any, told: dict[str, bool]) -> Any:
+        """Close the file in `res`, what the provider's method `op` returned, keeping nothing,
+        when that was an open whose file the program is never told of. `told` is marked just
+        before the provider is asked, and what its close returned is given back."""
+        handle = _opened_handle(op, res)
+        if handle is None:
+            return None
+        self._inodes.closed(handle)
+        told["asked"] = True
+        return self.provider.close(handle, commit=False)

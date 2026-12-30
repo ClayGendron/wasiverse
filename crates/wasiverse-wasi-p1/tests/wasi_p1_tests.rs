@@ -373,6 +373,67 @@ fn build_zip_bytes(entries: &[(&str, &[u8], CompressionMethod)]) -> Vec<u8> {
     cursor.into_inner()
 }
 
+/// The archive claims an inner archive of 2^63 bytes. No memory is set aside for a claim: the
+/// bytes that are there are read, and the claim is found false.
+#[test]
+fn an_inner_archive_that_claims_a_size_no_host_has_is_refused() {
+    let inner = build_zip_bytes(&[("a.py", b"x = 1\n", CompressionMethod::Stored)]);
+    let mut outer = std::io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(&mut outer);
+    // A large file's record holds its size as 64 bits, which are changed below.
+    let large = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .large_file(true);
+    writer.start_file("inner.zip", large).unwrap();
+    writer.write_all(&inner).unwrap();
+    writer.finish().unwrap();
+    let mut outer = outer.into_inner();
+    let (size, claimed) = (
+        (inner.len() as u64).to_le_bytes(),
+        (1u64 << 63).to_le_bytes(),
+    );
+    let found: Vec<usize> = (0..outer.len() - 8)
+        .filter(|&at| outer[at..at + 8] == size)
+        .collect();
+    assert!(!found.is_empty(), "the size is held as 64 bits");
+    for at in found {
+        outer[at..at + 8].copy_from_slice(&claimed);
+    }
+    let read = ZipFs::from_inner_member_of(
+        std::io::Cursor::new(outer),
+        "inner.zip",
+        StagedByteBudget::new(1 << 20),
+    );
+    assert_eq!(read.err().map(|e| e.errno), Some(Errno::Inval));
+}
+
+/// A name of 4 KB can hold 2,000 folders, each of which takes memory, so an archive of a few
+/// megabytes could take gigabytes as its list is read. One whose names hold far more folders than
+/// it has entries is refused, and a deep one with a few is not.
+#[test]
+fn a_zip_of_many_more_folders_than_entries_is_refused() {
+    let deep = |entries: usize| {
+        let names: Vec<String> = (0..entries)
+            .map(|i| format!("{i}/{}f", "a/".repeat(998)))
+            .collect();
+        let files: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), &b"x"[..], CompressionMethod::Stored))
+            .collect();
+        ZipFs::from_bytes(build_zip_bytes(&files))
+    };
+    let one = deep(1).unwrap();
+    let path = format!("0/{}f", "a/".repeat(998));
+    assert_eq!(one.stat_path(&path, false).unwrap().size, 1);
+    let refused = deep(3).err().unwrap();
+    assert_eq!(refused.errno, Errno::Inval);
+    let said = refused.message;
+    assert!(
+        said.contains("more than 1048 folders for its 3 entries"),
+        "{said}"
+    );
+}
+
 #[test]
 fn zip_fs_reads_inner_member_and_rejects_malicious_archives() {
     let inner_zip = build_zip_bytes(&[
@@ -2226,8 +2287,8 @@ fn zip_fs_decompressed_buffers_respect_shared_staged_budget() {
         .handle;
     assert!(budget.used() >= 32 * 1024 && budget.used() <= 40 * 1024);
 
-    // Opening a second deflated file at once finds no room: the program gets ENOMEM, and the
-    // failure is a fault, which the run's record keeps with its reason.
+    // Opening a second deflated file at once finds no room: the program gets ENOMEM. No code of
+    // the caller's failed, so it is no fault.
     let err = zfs
         .open(
             "b.txt",
@@ -2238,15 +2299,7 @@ fn zip_fs_decompressed_buffers_respect_shared_staged_budget() {
             FdFlags::default(),
         )
         .unwrap_err();
-    assert_eq!((err.errno, err.is_fault), (Errno::NoMem, true));
-    assert_eq!(
-        err.message,
-        format!(
-            "no room to hold its 32768 bytes: the mounts held in memory hold {} of the 40960 \
-             bytes they may",
-            budget.used()
-        )
-    );
+    assert_eq!((err.errno, err.is_fault), (Errno::NoMem, false));
 
     // Closing the first handle releases its buffer so the second file can now open.
     zfs.close(h1, false).unwrap();
@@ -3400,6 +3453,20 @@ fn normalized_file_times_are_the_fixed_clocks_start_and_never_1970() {
     assert!(FIXED_REALTIME_START_NS > year_1980_ns);
 }
 
+/// A folder holds what is under it, so nothing in it can take its place, a file no more than a
+/// folder. Linux says so before it looks at what the two are.
+#[test]
+fn a_rename_onto_a_folder_that_holds_the_source_is_enotempty() {
+    let fs = MemFs::new(true, 1 << 20);
+    fs.add_file_bytes("d/f", b"f".to_vec());
+    fs.add_file_bytes("d/in/f", b"f".to_vec());
+    for (from, onto) in [("d/f", "d"), ("d/in/f", "d"), ("d/in", "d")] {
+        let refused = fs.rename(from, onto).unwrap_err();
+        assert_eq!(refused.errno, Errno::NotEmpty, "{from} onto {onto}");
+    }
+    assert_eq!(fs.rename("d/none", "d").unwrap_err().errno, Errno::NoEnt);
+}
+
 /// A path call, its paths, and the errno it must give.
 type DotRow = (&'static str, &'static [&'static str], Errno);
 
@@ -4336,6 +4403,163 @@ fn a_long_walk_on_a_served_mount_stops_at_an_interrupt() {
     let err = res.expect_err("the run must be interrupted");
     assert!(format!("{err:#}").contains("interrupted"), "{err:#}");
     assert!(asked.len() < 10, "asked {} lookups", asked.len());
+}
+
+#[test]
+fn one_path_makes_no_more_than_1024_lookups_whatever_its_links_lead_to() {
+    // The longest path a program can spell climbs out of fewer than a thousand names, so only a
+    // chain of links reaches the most. Each link here leads through 400 climbs to the next one.
+    let through = |last: &str| format!("{}{last}", "d/../".repeat(400));
+    let links = [
+        ("l1", through("l2")),
+        ("l2", through("l3")),
+        ("l3", through("d")),
+    ];
+    let longest = format!("{}d", "d/../".repeat(816));
+    let paths: [&'static [&'static str]; 1] = [&["l1/.."]];
+    let rows: Vec<DotRow> = vec![("stat", paths[0], Errno::Loop)];
+    let mut asked = Vec::new();
+    let (res, _, mem) =
+        run_wat_with_host(&rows_wat(&calls_of(&rows)), served_mount_config(), |req| {
+            serve_links(&links, &mut asked, req)
+        });
+    res.unwrap();
+    assert_rows(&rows, vec![read_u32_le(&mem, 0)]);
+    assert_eq!(asked.len(), 1024);
+
+    let longest: &'static [&'static str] = Box::leak(Box::new([&*longest.leak()]));
+    let rows: Vec<DotRow> = vec![("stat", longest, Errno::Success)];
+    asked.clear();
+    let (res, _, mem) =
+        run_wat_with_host(&rows_wat(&calls_of(&rows)), served_mount_config(), |req| {
+            serve_links(&links, &mut asked, req)
+        });
+    res.unwrap();
+    assert_rows(&rows, vec![read_u32_le(&mem, 0)]);
+    assert_eq!(asked.len(), 817);
+}
+
+#[cfg(all(feature = "os-fs", unix))]
+#[test]
+fn a_host_files_ctime_is_when_it_last_changed_and_not_when_it_was_made() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f");
+    std::fs::write(&path, b"x").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    let changed = (meta.ctime() * 1_000_000_000 + meta.ctime_nsec()) as u64;
+    let modified = (meta.mtime() * 1_000_000_000 + meta.mtime_nsec()) as u64;
+    assert!(
+        changed > modified,
+        "the mode's change must be the later one"
+    );
+
+    let fs = HostDirFs::open_ambient(dir.path(), false).unwrap();
+    let opened = fs
+        .open(
+            "f",
+            false,
+            true,
+            OpenFlags::default(),
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )
+        .unwrap();
+    let stats = [
+        fs.stat_path("f", true).unwrap(),
+        fs.stat_path("f", false).unwrap(),
+        fs.stat_handle(opened.handle).unwrap(),
+        opened.stat,
+    ];
+    for stat in stats {
+        assert_eq!((stat.ctim_ns, stat.mtim_ns), (changed, modified));
+    }
+}
+
+#[cfg(feature = "os-fs")]
+fn appending(append: bool) -> FdFlags {
+    let mut flags = FdFlags::default();
+    flags.append = append;
+    flags
+}
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn two_runs_that_append_to_one_host_file_keep_every_line() {
+    const LINES: usize = 20_000;
+    let begin = Arc::new(std::sync::Barrier::new(2));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("log"), b"").unwrap();
+    // One appends from its open on, and one is told to later, as a program does with `fcntl`.
+    let writers = [("a", true), ("b", false)].map(|(who, from_open)| {
+        let (path, begin) = (dir.path().to_path_buf(), Arc::clone(&begin));
+        std::thread::spawn(move || {
+            let fs = HostDirFs::open_ambient(&path, true).unwrap();
+            let log = fs
+                .open(
+                    "log",
+                    false,
+                    true,
+                    OpenFlags::default(),
+                    AccessMode::WriteOnly,
+                    appending(from_open),
+                )
+                .unwrap()
+                .handle;
+            fs.set_flags(log, appending(true)).unwrap();
+            begin.wait();
+            for i in 0..LINES {
+                let line = format!("{who} {i:05}\n");
+                let n = fs.write(log, WriteTarget::Append, line.as_bytes()).unwrap();
+                assert_eq!(n, line.len() as u64);
+            }
+            // Told to stop, it writes where it is asked to again.
+            fs.set_flags(log, appending(false)).unwrap();
+            assert_eq!(fs.write(log, WriteTarget::At(0), b"").unwrap(), 0);
+        })
+    });
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let text = std::fs::read_to_string(dir.path().join("log")).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    let whole: Vec<String> = ["a", "b"]
+        .iter()
+        .flat_map(|who| (0..LINES).map(move |i| format!("{who} {i:05}")))
+        .collect();
+    assert_eq!(lines.len(), whole.len(), "lines were lost");
+    assert_eq!(lines, whole);
+}
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn a_host_file_told_to_stop_appending_writes_where_it_is_asked_to() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("f"), b"abcdef").unwrap();
+    let fs = HostDirFs::open_ambient(dir.path(), true).unwrap();
+    let mut emptied = OpenFlags::default();
+    emptied.truncate = true;
+    // An open that appends may empty the file too, and its size may still be set.
+    let f = fs
+        .open(
+            "f",
+            false,
+            true,
+            emptied,
+            AccessMode::WriteOnly,
+            appending(true),
+        )
+        .unwrap()
+        .handle;
+    fs.write(f, WriteTarget::Append, b"one two").unwrap();
+    fs.write(f, WriteTarget::At(0), b"!").unwrap();
+    fs.set_size(f, 5).unwrap();
+    fs.set_flags(f, FdFlags::default()).unwrap();
+    fs.write(f, WriteTarget::At(0), b"O").unwrap();
+    assert_eq!(std::fs::read(dir.path().join("f")).unwrap(), b"One t");
 }
 
 /// A writable mount the caller serves at `/remote`.

@@ -79,6 +79,17 @@
       }
     },
     {
+      "id": "a_write_of_no_bytes_changes_nothing",
+      "files": {
+        "/f": "abc"
+      },
+      "code": "import os\na = os.open('/w/f', os.O_RDWR)\nprint(os.pwrite(a, b'', 100), os.pwrite(a, b'', 0), os.fstat(a).st_size)\nos.close(a)\nprint(open('/w/f', 'rb').read())\n",
+      "expect": {
+        "stdout": "0 0 3\nb'abc'\n",
+        "changes": []
+      }
+    },
+    {
       "id": "an_offset_past_2_53_is_past_the_largest_file_and_reaches_no_provider",
       "files": {
         "/f": "abc"
@@ -839,13 +850,17 @@
         "/f": "file f",
         "/d/x.txt": "in d"
       },
-      "code": "import errno, os\nW, C, T, X = os.O_WRONLY, os.O_CREAT, os.O_TRUNC, os.O_EXCL\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nos.mkdir('/w/e')\nattempt('file onto folder', lambda: os.rename('/w/f', '/w/d'))\nattempt('folder onto file', lambda: os.rename('/w/d', '/w/f'))\nattempt('folder onto full folder', lambda: os.rename('/w/e', '/w/d'))\nattempt('folder into itself', lambda: os.rename('/w/d', '/w/d/sub'))\nattempt('under a file', lambda: os.rename('/w/f', '/w/d/x.txt/new'))\nattempt('under missing', lambda: os.rename('/w/f', '/w/m/new'))\nattempt('missing source', lambda: os.rename('/w/m', '/w/z'))\nattempt('onto itself', lambda: os.rename('/w/f', '/w/f'))\nattempt('file to new name', lambda: os.rename('/w/f', '/w/g'))\n",
+      "code": "import errno, os\nW, C, T, X = os.O_WRONLY, os.O_CREAT, os.O_TRUNC, os.O_EXCL\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nos.mkdir('/w/e')\nattempt('file onto folder', lambda: os.rename('/w/f', '/w/d'))\nattempt('folder onto file', lambda: os.rename('/w/d', '/w/f'))\nattempt('folder onto full folder', lambda: os.rename('/w/e', '/w/d'))\nattempt('folder into itself', lambda: os.rename('/w/d', '/w/d/sub'))\nattempt('under a file', lambda: os.rename('/w/f', '/w/d/x.txt/new'))\nattempt('under missing', lambda: os.rename('/w/f', '/w/m/new'))\nattempt('missing source', lambda: os.rename('/w/m', '/w/z'))\nattempt('missing source under a file', lambda: os.rename('/w/m', '/w/f/new'))\nattempt('missing source under missing', lambda: os.rename('/w/m/a', '/w/f/new'))\nattempt('file onto its folder', lambda: os.rename('/w/d/x.txt', '/w/d'))\nos.mkdir('/w/e/in')\nattempt('folder onto its folder', lambda: os.rename('/w/e/in', '/w/e'))\nattempt('missing name onto its folder', lambda: os.rename('/w/e/m', '/w/e'))\nattempt('onto itself', lambda: os.rename('/w/f', '/w/f'))\nattempt('file to new name', lambda: os.rename('/w/f', '/w/g'))\n",
       "expect": {
-        "stdout": "file onto folder EISDIR\nfolder onto file ENOTDIR\nfolder onto full folder ENOTEMPTY\nfolder into itself EINVAL\nunder a file ENOTDIR\nunder missing ENOENT\nmissing source ENOENT\nonto itself ok\nfile to new name ok\n",
+        "stdout": "file onto folder EISDIR\nfolder onto file ENOTDIR\nfolder onto full folder ENOTEMPTY\nfolder into itself EINVAL\nunder a file ENOTDIR\nunder missing ENOENT\nmissing source ENOENT\nmissing source under a file ENOTDIR\nmissing source under missing ENOENT\nfile onto its folder ENOTEMPTY\nfolder onto its folder ENOTEMPTY\nmissing name onto its folder ENOENT\nonto itself ok\nfile to new name ok\n",
         "changes": [
           [
             "mkdir",
             "/e"
+          ],
+          [
+            "mkdir",
+            "/e/in"
           ],
           [
             "rename",
@@ -1422,6 +1437,36 @@
       "code": "import os\nfor m in ('/w', '/h'):\n    fb = os.open(m + '/b', os.O_RDONLY)\n    b0 = os.fstat(fb).st_ino\n    a0 = os.stat(m + '/a').st_ino\n    os.replace(m + '/a', m + '/b')\n    print(m, os.fstat(fb).st_ino == b0, os.stat(m + '/b').st_ino == a0, a0 != b0)\n    os.close(fb)\n    fc = os.open(m + '/c', os.O_RDONLY)\n    c0 = os.fstat(fc).st_ino\n    os.rename(m + '/c', m + '/c')\n    os.rename(m + '/b', m + '//b')\n    print(m, os.fstat(fc).st_ino == os.stat(m + '/c').st_ino == c0, os.stat(m + '/b').st_ino == a0)\n    os.close(fc)\n",
       "expect": {
         "stdout": "/w True True True\n/w True True\n/h True True True\n/h True True\n",
+        "faults": []
+      }
+    },
+    {
+      "id": "a_file_made_where_an_open_one_was_removed_gets_a_fresh_inode",
+      "files": {
+        "/a": "a"
+      },
+      "handle_files": {
+        "/a": "a"
+      },
+      "code": "import os\nfor m in ('/w', '/h'):\n    fd = os.open(m + '/a', os.O_RDWR)\n    was = os.fstat(fd).st_ino\n    os.remove(m + '/a')\n    open(m + '/a', 'w').close()\n    now = os.stat(m + '/a').st_ino\n    print(m, os.fstat(fd).st_ino == was, now != was)\n    os.close(fd)\n    print(m, os.stat(m + '/a').st_ino == now)\n",
+      "expect": {
+        "stdout": "/w True True\n/w True\n/h True True\n/h True\n",
+        "faults": []
+      }
+    },
+    {
+      "id": "every_file_under_a_renamed_folder_keeps_its_inode_open_or_not",
+      "files": {
+        "/d/x": "x",
+        "/d/s/y": "y"
+      },
+      "handle_files": {
+        "/d/x": "x",
+        "/d/s/y": "y"
+      },
+      "code": "import os\ndef under(top):\n    return [os.stat(top + p).st_ino for p in ('', '/x', '/s', '/s/y')]\nfor m in ('/w', '/h'):\n    was = under(m + '/d')\n    os.rename(m + '/d', m + '/e')\n    print(m, under(m + '/e') == was)\n    print(m, sorted(e.inode() for e in os.scandir(m + '/e')) == sorted(was[1:3]))\n    os.mkdir(m + '/d')\n    os.mkdir(m + '/d/s')\n    for p in ('/d/x', '/d/s/y'):\n        open(m + p, 'w').close()\n    new = under(m + '/d')\n    print(m, len(set(was + new)), under(m + '/d') == new)\n",
+      "expect": {
+        "stdout": "/w True\n/w True\n/w 8 True\n/h True\n/h True\n/h 8 True\n",
         "faults": []
       }
     }

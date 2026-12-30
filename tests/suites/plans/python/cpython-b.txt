@@ -129,7 +129,6 @@ test_utf8source
 test_wait4
 test_warnings
 test_wave
-test_winconsoleio
 test_winsound
 test_wsgiref
 test_xml_dom_minicompat

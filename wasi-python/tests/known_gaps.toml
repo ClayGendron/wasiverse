@@ -1385,7 +1385,7 @@ closes_with = "docs/reference/limitations.md"
 
 [[gap]]
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pypdf-r-pillow-no-jpeg2k-or-tiff]"
-match = "4 finding(s), digest ce53bccd9909"
+match = "4 finding(s), digest e9e78f867352"
 reason = "Pillow is built with zlib and JPEG: a test that needs JPEG 2000 or TIFF's codecs without its own feature guard (README)"
 closes_with = "docs/reference/limitations.md"
 

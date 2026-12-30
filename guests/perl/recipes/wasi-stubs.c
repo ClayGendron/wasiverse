@@ -38,8 +38,15 @@ int setgid(gid_t gid) { (void)gid; errno = ENOSYS; return -1; }
 /* No processes and no signals between them. What a Perl program can reach of these is refused
  * by sandbox-refusals.c before it gets here; these keep the link whole. */
 int kill(pid_t pid, int sig) { (void)pid; (void)sig; errno = ENOSYS; return -1; }
-/* There is no file creation mask to change; report the conventional one. */
-mode_t umask(mode_t mask) { (void)mask; return 022; }
+/* No file here has a mode, so the mask does nothing. It is kept, so a program reads back the one it
+ * set, and it starts as the conventional one. */
+mode_t umask(mode_t mask)
+{
+    static mode_t kept = 022;
+    mode_t before = kept;
+    kept = mask & 0777;
+    return before;
+}
 int execv(const char *path, char *const argv[]) { (void)path; (void)argv; errno = ENOSYS; return -1; }
 int execvp(const char *file, char *const argv[]) { (void)file; (void)argv; errno = ENOSYS; return -1; }
 int execl(const char *path, const char *arg, ...) { (void)path; (void)arg; errno = ENOSYS; return -1; }

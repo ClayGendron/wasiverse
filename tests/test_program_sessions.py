@@ -384,7 +384,9 @@ config.stderr_file = stderr_path
 config.argv = [program]
 store.set_wasi(config)
 exports = linker.instantiate(store, module).exports(store)
-exports["_initialize"](store)
+# A program whose build ran this ahead of time has no such export.
+if "_initialize" in exports:
+    exports["_initialize"](store)
 print(exports["turn"](store, 0, 5))
 """
 

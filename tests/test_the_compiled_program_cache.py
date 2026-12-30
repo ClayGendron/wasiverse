@@ -86,6 +86,29 @@ def test_a_cache_folder_others_can_write_is_neither_read_nor_written(
     assert list(cache.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="a folder's mode bits bind on POSIX only")
+def test_a_link_to_the_cache_in_a_folder_others_can_write_is_refused(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """Whoever can change a link on the way to the cache chooses the cache. So the link is judged
+    where it is, by `cache_dir=` and `$WASIVERSE_CACHE` alike, and nothing is written past it."""
+    cache = tmp_path / "cache"
+    cache.mkdir(mode=0o700)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    (shared / "link").symlink_to(cache)
+    (exit_code, out, _, stats), said = _one_call(shared / "link")
+    assert (exit_code, out) == (0, "[1]\n")
+    assert stats == {"compiled": 1, "loaded_from_cache": 0, "written_to_cache": 0}, stats
+    assert "is writable by group or others" in said, said[-2000:]
+    (exit_code, out, stats), said = _trusting_call(shared / "link", False)
+    assert (exit_code, out) == (0, "1\n")
+    assert stats["written_to_cache"] == 0, stats
+    assert "is writable by group or others" in said, said[-2000:]
+    assert list(cache.iterdir()) == []
+
+
 def _trusting_call(cache: Path, trust: bool) -> tuple[list[Any], str]:
     """Two calls through one `Wasiverse(cache_dir=cache, trust_copied_cache=trust)`, in a new
     process that prints every warning it is given, not only the first from each line."""

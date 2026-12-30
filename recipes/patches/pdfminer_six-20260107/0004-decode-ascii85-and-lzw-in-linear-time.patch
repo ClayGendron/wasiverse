@@ -1,0 +1,84 @@
+diff --git a/pdfminer/ascii85.py b/pdfminer/ascii85.py
+index 719cb86..8aa2263 100644
+--- a/pdfminer/ascii85.py
++++ b/pdfminer/ascii85.py
+@@ -4,9 +4,6 @@ import re
+ from base64 import a85decode
+ from binascii import unhexlify
+ 
+-start_re = re.compile(rb"^\s*<?\s*~\s*")
+-end_re = re.compile(rb"\s*~\s*>?\s*$")
+-
+ 
+ def ascii85decode(data: bytes) -> bytes:
+     """In ASCII85 encoding, every four bytes are encoded with five ASCII
+@@ -22,8 +19,20 @@ def ascii85decode(data: bytes) -> bytes:
+     ASCII85 digits, so we can't strip them.  We settle on a compromise
+     where we strip leading `<~` or `~` and trailing `~` or `~>`.
+     """
+-    data = start_re.sub(b"", data)
+-    data = end_re.sub(b"", data)
++    # Examine only the boundaries so whitespace runs cannot cause regex
++    # backtracking. Keep the original data unless a marker is found.
++    start = data.lstrip()
++    if start.startswith(b"<"):
++        start = start[1:].lstrip()
++    if start.startswith(b"~"):
++        data = start[1:].lstrip()
++
++    end = data.rstrip()
++    if end.endswith(b">"):
++        end = end[:-1].rstrip()
++    if end.endswith(b"~"):
++        data = end[:-1].rstrip()
++
+     return a85decode(data)
+ 
+ 
+diff --git a/pdfminer/lzw.py b/pdfminer/lzw.py
+index 05c9ab7..9a3792d 100644
+--- a/pdfminer/lzw.py
++++ b/pdfminer/lzw.py
+@@ -7,6 +7,9 @@ from pdfminer.pdfexceptions import PDFEOFError, PDFException
+ 
+ logger = logging.getLogger(__name__)
+ 
++# PDF LZW codewords are at most 12 bits wide.
++_MAX_TABLE_SIZE = 1 << 12
++
+ 
+ class CorruptDataError(PDFException):
+     pass
+@@ -62,10 +65,13 @@ class LZWDecoder:
+         else:
+             if code < len(self.table):
+                 x = cast(bytes, self.table[code])  # assume not None
+-                self.table.append(self.prevbuf + x[:1])
+-            elif code == len(self.table):
+-                self.table.append(self.prevbuf + self.prevbuf[:1])
+-                x = cast(bytes, self.table[code])
++                # Once the dictionary is full, keep decoding existing codes
++                # until a clear code arrives, without growing it further.
++                if len(self.table) < _MAX_TABLE_SIZE:
++                    self.table.append(self.prevbuf + x[:1])
++            elif code == len(self.table) and code < _MAX_TABLE_SIZE:
++                x = self.prevbuf + self.prevbuf[:1]
++                self.table.append(x)
+             else:
+                 raise CorruptDataError
+             table_length = len(self.table)
+@@ -92,11 +98,11 @@ class LZWDecoder:
+             yield x
+ 
+             logger.debug(
+-                "nbits=%d, code=%d, output=%r, table=%r",
++                "nbits=%d, code=%d, output_size=%d, table_size=%d",
+                 self.nbits,
+                 code,
+-                x,
+-                self.table[258:],
++                len(x),
++                len(self.table),
+             )
+ 
+ 

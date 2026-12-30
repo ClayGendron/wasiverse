@@ -43,7 +43,21 @@ const FIELDS = [
 ];
 
 fs.mkdirSync(TEST_CACHE, { recursive: true, mode: 0o700 });
-const releaseTag = /^release_tag = "([^"]+)"$/m.exec(fs.readFileSync(MANIFEST, "utf8"))[1];
+
+// The release each program's files come from, and the path the catalog looks for each file at.
+const releaseTags = {};
+const releasePaths = new Set();
+{
+  const [head, ...programs] = fs.readFileSync(MANIFEST, "utf8").split(/^\[\[programs\]\]$/m);
+  const tagIn = (text) => /^release_tag = "([^"]+)"$/m.exec(text)?.[1];
+  for (const program of programs) {
+    const tag = tagIn(program) ?? tagIn(head);
+    releaseTags[/^name = "([^"]+)"$/m.exec(program)[1]] = tag;
+    for (const [, asset] of program.matchAll(/^asset_name = "([^"]+)"$/gm)) {
+      releasePaths.add(`/${tag}/${asset}`);
+    }
+  }
+}
 
 // Each program's own keys as the manifest writes them, read line by line: the values the
 // catalog's fields come from are JSON as well as TOML (strings, numbers, booleans, arrays).
@@ -89,10 +103,8 @@ function serveGuests() {
   server.http = http.createServer((req, res) => {
     server.hits += 1;
     server.paths.push(req.url);
-    const prefix = `/${releaseTag}/`;
-    const name = req.url.startsWith(prefix) ? req.url.slice(prefix.length) : "";
-    const file = path.join(GUESTS_DIR, name);
-    if (!name || name.includes("/") || !fs.existsSync(file)) {
+    const file = path.join(GUESTS_DIR, path.posix.basename(req.url));
+    if (!releasePaths.has(req.url) || !fs.existsSync(file)) {
       res.writeHead(404, { "Content-Length": 0 });
       res.end();
       return;
@@ -316,7 +328,7 @@ function pythonStore() {
   }
   const store = freshStore();
   for (const [local, staged] of Object.entries(PYTHON_SET)) {
-    const target = path.join(store, releaseTag, local);
+    const target = path.join(store, releaseTags.python, local);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     // A hard link: the store's files are opened without following a symbolic link.
     fs.linkSync(path.join(ARTIFACTS_DIR, staged), target);
@@ -349,6 +361,32 @@ testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (s
   assert.equal(byMountBelow[0], "ERR_WASIVERSE_INVALID_GRANT");
   assert.match(byMountBelow[1], /'\/usr\/local\/lib\/site' is reserved for Python's library/);
   assert.equal(server.hits, 0);
+});
+
+// A writable grant over the folder that serves an entry of the import path is refused in words
+// that name the entry as Node writes the option, with the caller's own paths as they are.
+testCase("a_grant_over_an_import_path_entry_is_named_as_node_writes_it", async (server) => {
+  const store = pythonStore();
+  if (store === null) return "skipped";
+  const host = fs.mkdtempSync(path.join(scratch, "import_path[0]-"));
+  fs.mkdirSync(path.join(host, "lib"));
+  const [code, message] = await child(
+    `try {
+       api.run("python", ["-c", "pass"], {
+         importPath: ["/lib"],
+         grants: [
+           { hostPath: ${JSON.stringify(path.join(host, "lib"))}, sandboxPath: "/lib" },
+           { hostPath: ${JSON.stringify(host)}, sandboxPath: "/work", writable: true },
+         ],
+       });
+     } catch (e) { return [e.code, e.message]; }`,
+    { store, baseUrl: server.url }
+  );
+  assert.equal(code, "ERR_WASIVERSE_INVALID_GRANT");
+  assert.equal(
+    message,
+    "invalid grant or mount configuration: writable grant '" + host + "' overlaps importPath[0] '/lib' (served by grants[0], whose folder holds it)"
+  );
 });
 
 testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) => {
@@ -387,6 +425,30 @@ testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) =>
     numpy: true,
   });
   assert.equal(server.hits, 0);
+});
+
+testCase("each_display_and_the_value_have_their_own_bytes", async (server) => {
+  const store = pythonStore();
+  if (store === null) return "skipped";
+  const out = await child(
+    `const code = [
+       "class P:",
+       "    def __init__(s, b): s.b = b",
+       "    def _repr_png_(s): return s.b",
+       "display(P(b'first')); display('text'); display(P(b'second'))",
+       "P(b'value')",
+     ].join("\\n");
+     const shown = (d) => [d.data["image/png"], d.data["text/plain"]].map((v) => (Buffer.isBuffer(v) ? v.toString() : typeof v));
+     const all = (done) => [...done.displays, done.value].map(shown);
+     const session = api.openSession("python", { results: true });
+     const turn = session.run(code);
+     session.close();
+     const ran = api.run("python", ["-c", code], { results: true });
+     return [ran, await api.runAsync("python", ["-c", code], { results: true }), turn].map(all);`,
+    { store, baseUrl: server.url }
+  );
+  const shown = [["first", "string"], ["undefined", "string"], ["second", "string"], ["value", "string"]];
+  assert.deepEqual(out, [shown, shown, shown]);
 });
 
 async function main() {

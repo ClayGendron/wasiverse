@@ -2,7 +2,7 @@
 //! Unified WASI preview1 descriptor table, mount registry, directory pagination state, and I/O buffers.
 
 use crate::determinism::{Determinism, DeterminismState};
-use crate::fs::{FdFlags, FsError, FsHandle, HandleFs, MountId, StagedByteBudget};
+use crate::fs::{FdFlags, FsError, FsHandle, FsReply, HandleFs, MountId, StagedByteBudget};
 use crate::output::{DEFAULT_OUTPUT_BYTES, OutputBuffer, OutputKeep};
 use crate::path::{compute_nested_mounts, normalize_guest_mount_path};
 use crate::types::{
@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 /// Default per-run byte cap for in-memory staging files (1 GiB).
 pub const DEFAULT_MAX_STAGED_BYTES: usize = 1024 * 1024 * 1024;
+/// The writes in a row a mount may answer with no byte taken before the answer is its fault.
+const MAX_EMPTY_WRITES: u32 = 10;
 
 /// Backend implementation backing a single mounted directory.
 #[derive(Clone)]
@@ -309,6 +311,8 @@ pub struct WasiState {
     max_open_files: Option<usize>,
     max_file_calls: Option<u64>,
     file_calls_used: u64,
+    /// The writes in a row that mounts the host serves answered with no byte taken.
+    empty_writes: u32,
     staged_budget: StagedByteBudget,
     determinism: DeterminismState,
     file_record: FileRecord,
@@ -442,6 +446,7 @@ impl WasiState {
             max_open_files: config.max_open_files,
             max_file_calls: config.max_file_calls,
             file_calls_used: 0,
+            empty_writes: 0,
             staged_budget: StagedByteBudget::new(config.max_staged_bytes),
             determinism: DeterminismState::new(config.determinism),
             file_record: FileRecord::default(),
@@ -514,6 +519,35 @@ impl WasiState {
         self.file_calls_used += 1;
         self.file_record.record_call(method);
         true
+    }
+
+    /// The answer `count` to a write of `given` bytes, from a mount the host serves. A count past
+    /// the bytes given is the mount's fault, since it would move the program past bytes it never
+    /// sent. So is a count of 0 at the tenth in a row: a program that writes until all is taken
+    /// would otherwise ask such a mount until a limit stopped it.
+    pub(crate) fn checked_count(&mut self, count: u64, given: u64) -> Result<FsReply, FsError> {
+        if count > given {
+            return Err(FsError::fault(
+                Errno::Io,
+                format!(
+                    "bad answer: a write's count is at most the {given} bytes given, not {count}"
+                ),
+            ));
+        }
+        if count > 0 {
+            self.empty_writes = 0;
+        } else if given > 0 {
+            self.empty_writes = self.empty_writes.saturating_add(1);
+            if self.empty_writes >= MAX_EMPTY_WRITES {
+                return Err(FsError::fault(
+                    Errno::Io,
+                    format!(
+                        "bad answer: {MAX_EMPTY_WRITES} writes in a row took none of their bytes"
+                    ),
+                ));
+            }
+        }
+        Ok(FsReply::Written(count))
     }
 
     /// The path in the sandbox of `path`, a place in mount `mount_idx` named whole or relative
@@ -597,6 +631,13 @@ impl WasiState {
         }
     }
 
+    /// Whether descriptor `fd` is a file open to write that its folder still holds, so a close
+    /// keeps or drops what the program wrote to it.
+    pub fn is_open_to_write(&self, fd: u32) -> bool {
+        let removed = matches!(self.fds.get(&fd), Some(FdEntry::File { removed: true, .. }));
+        !removed && self.holds_writes(fd).is_some()
+    }
+
     /// The mount and path of descriptor `fd` when it is a file open to write, whose writes a
     /// close or a sync hands over.
     fn holds_writes(&self, fd: u32) -> Option<(usize, String)> {
@@ -612,11 +653,13 @@ impl WasiState {
         }
     }
 
-    /// Record the writes descriptor `fd` held as refused at the end, when `method` failed to
-    /// hand them over.
-    fn record_lost_writes(&mut self, fd: u32, method: &str, err: &FsError) {
+    /// Record the failure of `method`, which was to hand over the writes descriptor `fd` held at
+    /// the end. The writes are refused there, unless `named_later` says another entry will name
+    /// them.
+    fn record_lost_writes(&mut self, fd: u32, method: &str, err: &FsError, named_later: bool) {
         if let Some((mount_idx, path)) = self.holds_writes(fd) {
-            self.record_failure(mount_idx, method, &[path], err, Some(RefusedAt::End));
+            let at = (!named_later).then_some(RefusedAt::End);
+            self.record_failure(mount_idx, method, &[path], err, at);
         }
     }
 
@@ -642,13 +685,14 @@ impl WasiState {
     /// Record the failure of a close the run's end sent for `fd`, before the descriptor leaves
     /// the table: the writes it held were not kept.
     pub fn record_exit_close(&mut self, fd: u32, err: &FsError) {
-        self.record_lost_writes(fd, "close", err);
+        self.record_lost_writes(fd, "close", err, false);
     }
 
-    /// Record the failure of the sync a turn's end sent for `fd`, or the file-call limit that
-    /// kept it from being sent: the writes stay with the descriptor for a later turn.
-    pub fn record_turn_end_sync(&mut self, fd: u32, err: &FsError) {
-        self.record_lost_writes(fd, "sync", err);
+    /// Record the failure of the sync a turn's end sent for `fd`: the writes stay with the
+    /// descriptor for a later turn. With `stopped`, a stop came meanwhile, and the close it
+    /// sends next names the writes.
+    pub fn record_turn_end_sync(&mut self, fd: u32, err: &FsError, stopped: bool) {
+        self.record_lost_writes(fd, "sync", err, stopped);
     }
 
     /// Reset per-turn stdin, stdout, stderr, file record, and per-turn file call counter for a session.

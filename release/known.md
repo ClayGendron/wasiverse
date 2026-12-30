@@ -1,7 +1,5 @@
-- Importing Matplotlib needs a writable folder, such as root=True or a writable grant named in MPLCONFIGDIR. A snapshot that imports Matplotlib needs one when it is made, and runs from that snapshot do not.
 - A backslash in a file name is refused on every system, so a program behaves the same on each.
 - With a virtual clock and file details not normalized, setting a file's time to now stamps the host's real time.
 - A signal handler for a fault that is set after the first wasiverse call, or a second WebAssembly engine made after it, makes every later run fail with an error that names the signal. Set the handler or make the engine first.
-- Compiling a WebAssembly file of your own is not stopped by a time limit, a memory limit, or a cancel. The compile limits guard against known shapes and do not bound every compile, so compile untrusted files in a process capped from outside. A program from a catalog of your own is compiled with no compile limit.
+- Compiling a WebAssembly file of your own is not stopped by a time limit, a memory limit, or a cancel. The compile limits guard against known shapes and do not bound every compile, so compile untrusted files in a process capped from outside.
 - In the Python program, with a grant at or under /tmp and no HOME in env, HOME is /tmp itself.
-- The zip and pyo3 crates in this release have published faults (GHSA-m665-v7pm-7grj, GHSA-q7v9-x93c-xqv3, GHSA-8hxf-qr8p-62x4, GHSA-36hh-v3qg-5jq4, and GHSA-chgr-c6px-7xpp). wasiverse calls none of the functions they are in. A later version moves to the fixed crates.

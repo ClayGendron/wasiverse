@@ -38,7 +38,7 @@ impl NativeSnapshot {
 
 #[pymethods]
 impl NativeSnapshot {
-    pub fn origin(&self, py: Python<'_>) -> PyResult<PyObject> {
+    pub fn origin(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         origin_to_py(py, self.inner.origin())
     }
 
@@ -53,8 +53,7 @@ impl NativeSnapshot {
     pub fn save(&self, py: Python<'_>, path: &str) -> PyResult<()> {
         let target = PathBuf::from(path);
         let snap = self.inner.clone();
-        py.allow_threads(move || snap.save(&target))
-            .map_err(refused)
+        py.detach(move || snap.save(&target)).map_err(refused)
     }
 
     #[staticmethod]
@@ -62,7 +61,7 @@ impl NativeSnapshot {
     pub fn load(py: Python<'_>, path: &str, max_bytes: Option<usize>) -> PyResult<Self> {
         let target = PathBuf::from(path);
         let snap = py
-            .allow_threads(move || Snapshot::load_with_max_bytes(&target, max_bytes))
+            .detach(move || Snapshot::load_with_max_bytes(&target, max_bytes))
             .map_err(refused)?;
         Ok(Self { inner: snap })
     }

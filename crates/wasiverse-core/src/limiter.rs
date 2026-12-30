@@ -20,6 +20,17 @@ pub struct WasiverseLimiter {
     current_table_bytes: usize,
     peak_memory_bytes: usize,
     memory_limit_hit: bool,
+    /// Whether the caller's limit refused the growth asked for last.
+    refused_last: bool,
+}
+
+/// Which growths of a program's memory were refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Refused {
+    /// One was, by the caller's limit or by the program's own.
+    pub any: bool,
+    /// The one asked for last was, by the caller's limit.
+    pub last: bool,
 }
 
 impl WasiverseLimiter {
@@ -31,6 +42,7 @@ impl WasiverseLimiter {
             current_table_bytes: 0,
             peak_memory_bytes: 0,
             memory_limit_hit: false,
+            refused_last: false,
         }
     }
 
@@ -45,8 +57,23 @@ impl WasiverseLimiter {
         self.memory_limit_hit
     }
 
+    /// What was refused since the start of the run or the turn.
+    pub fn refused(&self) -> Refused {
+        Refused {
+            any: self.memory_limit_hit,
+            last: self.refused_last,
+        }
+    }
+
     pub fn reset_turn_hit(&mut self) {
         self.memory_limit_hit = false;
+        self.refused_last = false;
+    }
+
+    fn refuse(&mut self) -> wasmtime::Result<bool> {
+        self.memory_limit_hit = true;
+        self.refused_last = true;
+        Ok(false)
     }
 
     pub fn record_initial_memory(&mut self, bytes: usize) {
@@ -67,23 +94,22 @@ impl ResourceLimiter for WasiverseLimiter {
             && desired > max
         {
             self.memory_limit_hit = true;
+            self.refused_last = false;
             return Ok(false);
         }
         let delta = desired.saturating_sub(current);
         let Some(next_mem) = self.current_memory_bytes.checked_add(delta) else {
-            self.memory_limit_hit = true;
-            return Ok(false);
+            return self.refuse();
         };
         let Some(next_total) = next_mem.checked_add(self.current_table_bytes) else {
-            self.memory_limit_hit = true;
-            return Ok(false);
+            return self.refuse();
         };
         if let Some(limit) = self.max_memory_bytes
             && next_total > limit
         {
-            self.memory_limit_hit = true;
-            return Ok(false);
+            return self.refuse();
         }
+        self.refused_last = false;
         self.current_memory_bytes = next_mem;
         if next_total > self.peak_memory_bytes {
             self.peak_memory_bytes = next_total;
@@ -107,23 +133,20 @@ impl ResourceLimiter for WasiverseLimiter {
         }
         let delta_elems = desired.saturating_sub(current);
         let Some(delta_bytes) = delta_elems.checked_mul(TABLE_ELEMENT_BYTES) else {
-            self.memory_limit_hit = true;
-            return Ok(false);
+            return self.refuse();
         };
         let Some(next_table) = self.current_table_bytes.checked_add(delta_bytes) else {
-            self.memory_limit_hit = true;
-            return Ok(false);
+            return self.refuse();
         };
         let Some(next_total) = self.current_memory_bytes.checked_add(next_table) else {
-            self.memory_limit_hit = true;
-            return Ok(false);
+            return self.refuse();
         };
         if let Some(limit) = self.max_memory_bytes
             && next_total > limit
         {
-            self.memory_limit_hit = true;
-            return Ok(false);
+            return self.refuse();
         }
+        self.refused_last = false;
         self.current_table_bytes = next_table;
         if next_total > self.peak_memory_bytes {
             self.peak_memory_bytes = next_total;

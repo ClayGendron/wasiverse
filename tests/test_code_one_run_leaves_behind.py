@@ -222,6 +222,18 @@ def test_reportlab_start_up_hooks_are_empty_modules_from_the_runtime() -> None:
     ]
 
 
+def test_reportlabs_font_finder_is_left_out() -> None:
+    """reportlab's old `fontfinder` module loads a pickle from the temporary folder, where an
+    earlier run could have put it. reportlab removed the module, and the program holds no copy."""
+    code = (
+        "import importlib.util, reportlab.lib\n"
+        "print([importlib.util.find_spec('reportlab.lib.' + n) is not None"
+        " for n in ('fontfinder', 'fonts')])\n"
+    )
+    done = wasiverse.run("python", ["-c", code])
+    assert (done.exit_code, done.stdout) == (0, b"[False, True]\n"), done.stderr
+
+
 # What a program sees of its HOME: what it is, whether `~` expands, whether a file an earlier run
 # planted at `/~/planted` (the root's folder named `~`) is seen through it, a file read through a
 # mount where there is one, whether the folder is empty, and whether it can write there.

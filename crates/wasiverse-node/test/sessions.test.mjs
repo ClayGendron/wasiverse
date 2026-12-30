@@ -922,4 +922,54 @@ testCase("a_sessions_bounds_are_checked_and_default_to_idle_alone", () => {
   }
 });
 
+// A session that reaches its idle limit or its lifetime ends with no call of the caller's, and
+// what the path adapter staged for its open files goes then too. The timer that sees to it holds
+// neither the process nor the session.
+testCase("a_session_that_ends_by_itself_lets_its_staged_bytes_go_then", async () => {
+  const { dir, wv, manifestPath } = sessionPrograms({ scribe: "session_scribe" });
+  try {
+    for (const [label, options] of [
+      ["idle", { idleTimeoutMs: 200 }],
+      ["lifetime", { lifetimeMs: 400, idleTimeoutMs: null }],
+      ["idle after an async turn", { idleTimeoutMs: 200 }],
+    ]) {
+      const mount = new Mount(emptyFolder(), "/work", { writable: true });
+      const sess = wv.openSession("scribe", { mounts: [mount], ...options });
+      const adapter = sess._handlers.served.get("/work");
+      const done = label.includes("async") ? await sess.runAsync("n") : sess.run("n");
+      assert.equal(done.exitCode, 0, label);
+      assert.deepEqual([adapter.handles.size, adapter.budget.usedBytes], [1, 5], label);
+      const end = performance.now() + 30_000;
+      while (adapter.handles.size > 0 && performance.now() < end) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.deepEqual([adapter.handles.size, adapter.budget.usedBytes], [0, 0], label);
+      assert.equal(sess.endedReason, label.split(" ")[0], label);
+    }
+    // Each turn starts the idle time again.
+    const mount = new Mount(emptyFolder(), "/work", { writable: true });
+    const sess = wv.openSession("scribe", { mounts: [mount], idleTimeoutMs: 1000 });
+    const adapter = sess._handlers.served.get("/work");
+    for (let i = 0; i < 4; i += 1) {
+      assert.equal(sess.run("n").exitCode, 0);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      assert.equal(adapter.handles.size, i + 1);
+    }
+    sess.close();
+    const started = performance.now();
+    runChild(
+      `
+      import { Wasiverse, Mount } from ${INDEX_URL};
+      const wv = ${frontSource({ dir, manifestPath })};
+      const missing = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
+      const source = { stat: (p) => (p === "/" ? { kind: "dir" } : missing()), list: () => [], read: missing, write() {}, mkdir() {}, remove() {}, rmdir() {}, rename() {} };
+      const sess = wv.openSession("scribe", { mounts: [new Mount(source, "/work", { writable: true })], idleTimeoutMs: 45_000 });
+      console.log(sess.run("n").exitCode);
+      `,
+      40_000
+    );
+    assert.ok(performance.now() - started < 40_000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 await main();

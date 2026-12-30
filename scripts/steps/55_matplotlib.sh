@@ -1,7 +1,7 @@
 #!/bin/sh
 # Step 55: the plot packages for wasm32-wasip1: Pillow 13.0.0's _imaging, _imagingmath
 # and _imagingmorph (zlib and JPEG) and kiwisolver 1.5.1's _cext, compiled directly from their source
-# lists, matplotlib 3.11.2 (with its two carried patches) through meson and
+# lists, matplotlib 3.11.2 (with its four carried patches) through meson and
 # recipes/wasi-matplotlib.cross against step 37's libraries, and contourpy 1.4.0's _contourpy
 # through meson and the same cross file. Each extension module becomes a static
 # archive beside a .deps file, as scripts/wasi-cc makes them, laid out at its import path under

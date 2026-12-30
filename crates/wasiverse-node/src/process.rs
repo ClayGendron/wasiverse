@@ -23,6 +23,17 @@ struct EnvEntry {
     cancels: HashMap<u64, CancelHandle>,
 }
 
+impl EnvEntry {
+    fn new() -> Self {
+        Self {
+            alive: Arc::new(AtomicBool::new(true)),
+            in_flight: 0,
+            next_task_id: 1,
+            cancels: HashMap::new(),
+        }
+    }
+}
+
 struct NodeProcessInner {
     pool: Option<Arc<WorkerPool>>,
     envs: HashMap<usize, EnvEntry>,
@@ -44,7 +55,7 @@ fn cv() -> &'static Condvar {
     NODE_CV.get_or_init(Condvar::new)
 }
 
-/// RAII guard tying a background worker task to its owning Node-API `Env` so `on_env_cleanup`
+/// RAII guard tying a background worker task to its owning Node-API `Env` so `end_env`
 /// cancels and drains all tasks for that `Env` before Node destroys `napi_env`.
 pub struct EnvTaskGuard {
     env_key: usize,
@@ -63,7 +74,10 @@ impl Drop for EnvTaskGuard {
         let Ok(mut inner) = state().lock() else {
             return;
         };
-        if let Some(entry) = inner.envs.get_mut(&self.env_key) {
+        // A task can outlast its environment, and a new one may have the same address by now.
+        // Its tasks are not this one's to count.
+        let own = |entry: &&mut EnvEntry| Arc::ptr_eq(&entry.alive, &self.alive);
+        if let Some(entry) = inner.envs.get_mut(&self.env_key).filter(own) {
             entry.cancels.remove(&self.task_id);
             entry.in_flight = entry.in_flight.saturating_sub(1);
             if entry.in_flight == 0 {
@@ -83,17 +97,12 @@ pub fn ensure_env_registered(env: &mut Env) -> Result<usize> {
     };
     if !already_registered {
         env.add_env_cleanup_hook(env_key, |key| {
-            on_env_cleanup(key);
+            end_env(key, Duration::from_secs(5));
         })?;
         let mut inner = state()
             .lock()
             .map_err(|_| napi::Error::from_reason("node process state lock poisoned"))?;
-        inner.envs.entry(env_key).or_insert_with(|| EnvEntry {
-            alive: Arc::new(AtomicBool::new(true)),
-            in_flight: 0,
-            next_task_id: 1,
-            cancels: HashMap::new(),
-        });
+        inner.envs.entry(env_key).or_insert_with(EnvEntry::new);
     }
     Ok(env_key)
 }
@@ -102,6 +111,10 @@ pub fn ensure_env_registered(env: &mut Env) -> Result<usize> {
 /// it before returning from the Node-API cleanup hook.
 pub fn begin_env_task(env: &mut Env, cancel: CancelHandle) -> Result<EnvTaskGuard> {
     let env_key = ensure_env_registered(env)?;
+    begin_task(env_key, cancel)
+}
+
+fn begin_task(env_key: usize, cancel: CancelHandle) -> Result<EnvTaskGuard> {
     let mut inner = state()
         .lock()
         .map_err(|_| napi::Error::from_reason("node process state lock poisoned"))?;
@@ -137,12 +150,7 @@ pub fn acquire_worker_pool(env: &mut Env) -> Result<Arc<WorkerPool>> {
     let mut inner = state()
         .lock()
         .map_err(|_| napi::Error::from_reason("node process state lock poisoned"))?;
-    inner.envs.entry(env_key).or_insert_with(|| EnvEntry {
-        alive: Arc::new(AtomicBool::new(true)),
-        in_flight: 0,
-        next_task_id: 1,
-        cancels: HashMap::new(),
-    });
+    inner.envs.entry(env_key).or_insert_with(EnvEntry::new);
     if let Some(ref existing) = inner.pool {
         return Ok(Arc::clone(existing));
     }
@@ -151,7 +159,17 @@ pub fn acquire_worker_pool(env: &mut Env) -> Result<Arc<WorkerPool>> {
     Ok(created)
 }
 
-fn on_env_cleanup(env_key: usize) {
+/// Some calls were stopped, so the steps of theirs that wait for a worker are taken now.
+pub fn calls_were_stopped() {
+    let pool = state().lock().ok().and_then(|inner| inner.pool.clone());
+    if let Some(pool) = pool {
+        pool.calls_were_stopped();
+    }
+}
+
+/// Cancel what the environment has under way, wait for it no longer than `grace`, and let go of
+/// the environment, and of the pool with the last one.
+fn end_env(env_key: usize, grace: Duration) {
     let cancels: Vec<CancelHandle> = {
         let Ok(mut inner) = state().lock() else {
             return;
@@ -166,12 +184,13 @@ fn on_env_cleanup(env_key: usize) {
     for cancel in cancels {
         cancel.cancel();
     }
+    calls_were_stopped();
 
     let taken_pool = {
         let Ok(mut inner) = state().lock() else {
             return;
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + grace;
         while inner.envs.get(&env_key).is_some_and(|e| e.in_flight > 0) {
             let now = Instant::now();
             if now >= deadline {
@@ -226,4 +245,32 @@ pub fn listen_for_cache_warnings() {
 /// The cache warning not yet taken, if any.
 pub fn take_cache_warning() -> Option<String> {
     CACHE_WARNING.lock().ok()?.pending.take()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long compile outlasts the wait of its worker's end, and Node gives the next worker's
+    /// environment the same address. The end of the old step leaves the new one's to be cancelled.
+    #[test]
+    fn a_step_that_outlasts_its_environment_touches_no_later_one_at_its_address() {
+        // No environment has this address.
+        let key = usize::MAX;
+        let begin = |cancel: &CancelHandle| {
+            let mut inner = state().lock().unwrap();
+            inner.envs.entry(key).or_insert_with(EnvEntry::new);
+            drop(inner);
+            begin_task(key, cancel.clone()).unwrap()
+        };
+        let (old, new) = (CancelHandle::new(), CancelHandle::new());
+        let outlasts = begin(&old);
+        end_env(key, Duration::ZERO);
+        assert!(old.is_cancelled() && !outlasts.is_env_alive());
+        let step = begin(&new);
+        drop(outlasts);
+        assert_eq!(state().lock().unwrap().envs[&key].in_flight, 1);
+        end_env(key, Duration::ZERO);
+        assert!(new.is_cancelled() && !step.is_env_alive());
+    }
 }

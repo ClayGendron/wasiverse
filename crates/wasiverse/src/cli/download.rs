@@ -11,11 +11,13 @@ use crate::args::{
 };
 use crate::catalog::print_catalog_table;
 use crate::output::{self, errln, outln};
+use crate::run::in_flag_words;
 use serde_json::json;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use wasiverse::internal;
 use wasiverse::{DownloadFrom, DownloadedFile, Error, Wasiverse};
+use wasiverse_core::wasm_limits::WasmLimits;
 
 const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--store <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--catalog <path>] [--json]
 
@@ -247,9 +249,17 @@ fn execute_downloads(opts: &DownloadOpts, selected: &[String], wv: &Wasiverse) -
         if opts.compile {
             for vf in &verified {
                 if matches!(vf.role.as_str(), "snapshot" | "plain" | "reactor" | "wasm")
-                    && let Err(e) = engine.load_or_compile_wasm_file(&vf.path, Some(&vf.sha256))
+                    && let Err(e) =
+                        engine.load_or_compile_wasm_file(&vf.path, Some(&vf.sha256), || {
+                            internal::held_to(internal::store(wv), WasmLimits::default())
+                        })
                 {
-                    errln!("error: compile '{}' failed: {e}", vf.path.display());
+                    // `compile` has the flag that lifts the limit, so a refusal names it.
+                    errln!(
+                        "error: compile '{}' failed: {}",
+                        vf.path.display(),
+                        in_flag_words(&e.to_string())
+                    );
                     return 1;
                 }
             }
