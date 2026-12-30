@@ -696,7 +696,7 @@ def test_lxml_html_diff_imports(guest, which) -> None:
 def test_lxml_xml_job_matches_native(guest) -> None:
     """The golden job: XPath, XSLT, objectify, C14N, lxml.html, files by
     path, validation, compressed output, the full-coverage encodings, and pandas' readers, equal
-    to native lxml 6.1.3 at the guest's pins."""
+    to native lxml 6.2.1 at the guest's pins."""
     job = "lxml_xml"
     files = {f"/jobs/{job}.py": jobs.script(job).read_bytes(), "/out/.keep": b""}
     files.update({f"/data/{n}": src.read_bytes() for n, src in jobs.DATA.items()})

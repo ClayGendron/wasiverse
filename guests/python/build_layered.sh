@@ -155,7 +155,7 @@ step_output_paths() {
     50_pandas) echo "pandas-build pandas-3.1.0/PKG-INFO" ;;
     52_rust) echo "rust pydantic_core-2.50.4/PKG-INFO rpds_py-2026.9.1/PKG-INFO python_calamine-0.10.0/PKG-INFO" ;;
     53_regex) echo "regex-install regex-2026.9.29/PKG-INFO" ;;
-    54_lxml) echo "lxml-install lxml-6.1.3/PKG-INFO" ;;
+    54_lxml) echo "lxml-install lxml-6.2.1/PKG-INFO" ;;
     55a_pillow_deps) echo "plot-install plot-modules pillow-13.0.0/PKG-INFO kiwisolver-1.5.1/PKG-INFO contourpy-1.4.0/PKG-INFO" ;;
     55b_matplotlib_ext) echo "plot-install plot-modules matplotlib-3.11.2/PKG-INFO" ;;
     56_cairocffi) echo "cffi-modules cffi-host cffi-2.1.1/PKG-INFO cairocffi-1.7.1/PKG-INFO" ;;

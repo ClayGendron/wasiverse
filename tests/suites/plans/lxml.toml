@@ -61,6 +61,10 @@ files = ["src/lxml/tests/test_threading.py"]
 reason = "every test starts threads (no threads on WASI)"
 
 [[not_selected]]
+files = ["src/lxml/tests/test_external_document.py"]
+reason = "its one test starts a Python process (no processes on WASI)"
+
+[[not_selected]]
 files = ["src/lxml/tests/test_isoschematron.py"]
 reason = "lxml.isoschematron is the product's stand-in; its docstring doctests are left out with it"
 

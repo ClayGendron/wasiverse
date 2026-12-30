@@ -65,6 +65,11 @@ reason = "every test starts threads (no threads on WASI)"
 closes_with = "docs/reference/limitations.md"
 
 [[not_selected]]
+files = ["src/lxml/tests/test_external_document.py"]
+reason = "its one test starts a Python process (no processes on WASI)"
+closes_with = "docs/reference/limitations.md"
+
+[[not_selected]]
 files = ["src/lxml/tests/test_isoschematron.py"]
 reason = "lxml.isoschematron is the product's stand-in (spec 046, Decision 8); its docstring doctests are left out with it"
 closes_with = "context/specifications/046-lxml.md"

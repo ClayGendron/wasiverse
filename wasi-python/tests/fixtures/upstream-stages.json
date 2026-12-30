@@ -8,9 +8,9 @@
   "staged": "2643b81a78902ae7d7fa9db8b943956bd8703429c66df1fa2691b9d47acc05ea"
  },
  "lxml": {
-  "json": "b439e1371aa0595379b8a9dc790659a63e16974f4dce80afc2df28a0c527cf1f",
-  "json_without_tree": "f01719f332a7cc102e55cb8ff468c2f019e977eaff8c422d62f62aded406438d",
-  "staged": "8fbe9936b162b99a2017fdf9bd2524bd8cbc5c9aa2ef07f6c837016600da6493"
+  "json": "fc6a59ce2c03132b6b8577b2f86ccb277b6edfe0424f30f1301461d6093f1171",
+  "json_without_tree": "cba21bd0a0780a3c76bc70de497d8ccb79e480618e0ef5e8e88c0cc5c97d444a",
+  "staged": "39aaa0dbd7bb090b88bc4cbf5fef1ce35b5514f1130b2b3cc55ad90938aa15d5"
  },
  "matplotlib": {
   "json": "cdba5e93f93162b73fe5a331f2f85a646e24254c97304e5bfe2adecd92e4e319",

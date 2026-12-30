@@ -353,7 +353,7 @@ get https://files.pythonhosted.org/packages/83/5a/a55177dd22553a277388e8a1b3220e
 # Cython-generated C is compiled
 get https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz libxml2-2.15.4.tar.xz
 get https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.45.tar.xz libxslt-1.1.45.tar.xz
-get https://files.pythonhosted.org/packages/23/ad/28ecd7cb894d172f3c9c80a075eeeb2017ac62e3632cee05a5f9493547eb/lxml-6.1.3.tar.gz lxml-6.1.3.tar.gz
+get https://files.pythonhosted.org/packages/7c/b6/bf9f4746ced527642368ca56a9afe7f8c640fbf672c0f3d64d90f3d4a11f/lxml-6.2.1.tar.gz lxml-6.2.1.tar.gz
 # scipy: its sdist, built with meson against OpenBLAS 0.3.34, whose C LAPACK is the
 # LAPACK (no Fortran compiler targets wasm32-wasip1)
 get https://files.pythonhosted.org/packages/7e/74/66de6258867beb2ef08f35f9f2ac017a52cacd5081714d239ff1a442d458/scipy-1.18.1.tar.gz scipy-1.18.1.tar.gz

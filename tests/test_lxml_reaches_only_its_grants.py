@@ -1,6 +1,7 @@
 """lxml in the `python` program: libxml2 reads and writes files by path in the folders a run is
 given, a stylesheet or an external entity reaches only what a grant holds, its character
-encodings are the C library's, and what the build leaves out fails by name.
+encodings are the C library's, what the build leaves out fails by name, and a text or a document
+made to harm reads no memory it was not given.
 """
 
 from __future__ import annotations
@@ -467,3 +468,92 @@ def test_isoschematron_is_left_out_and_schematron_validates(artifacts_ready: Pat
     assert lines[0].startswith("ImportError lxml.isoschematron is not in this build"), lines
     assert "licences" in lines[0], lines
     assert lines[1:] == ["True False"]
+
+
+# A text that ends in a bracket: a writer that looks past it for the end of a CDATA section reads
+# whatever memory comes next.
+CDATA_ENDING_IN_BRACKETS = """
+import io, json
+from lxml import etree
+
+def written(text):
+    out = io.BytesIO()
+    with etree.xmlfile(out) as f, f.element("r"):
+        f.write(etree.CDATA(text))
+    return out.getvalue().decode()
+
+print(json.dumps([written(text) for text in ("]", "a]", "a]]", "a]b]")]))
+"""
+
+
+def test_cdata_that_ends_in_a_bracket_is_written_with_nothing_after_it(
+    artifacts_ready: Path,
+) -> None:
+    """`etree.xmlfile` writes a CDATA text that ends in one bracket or two as it is, with no byte
+    from past its end."""
+    assert python_json(CDATA_ENDING_IN_BRACKETS) == [
+        "<r><![CDATA[]]]></r>",
+        "<r><![CDATA[a]]]></r>",
+        "<r><![CDATA[a]]]]></r>",
+        "<r><![CDATA[a]b]]]></r>",
+    ]
+
+
+# The entity's text opens an element it does not close, so libxml2 frees all it read of it.
+AN_ENTITY_CUT_SHORT = """
+import io, json
+from lxml import etree
+
+DOC = b"<!DOCTYPE r [<!ENTITY e '<i k=\\"v\\"><n>text</n></i><x>'>]><r>&e;</r>"
+out = {}
+for resolve in (True, False):
+    seen = []
+    try:
+        for _, el in etree.iterparse(io.BytesIO(DOC), tag="i", resolve_entities=resolve):
+            seen.append([el.tag, el.get("k"), el.findtext("n")])
+            el.clear()
+    except etree.XMLSyntaxError as e:
+        seen.append(type(e).__name__)
+    out[f"resolve_entities={resolve}"] = seen
+print(json.dumps(out))
+"""
+
+
+def test_an_entity_cut_short_gives_iterparse_an_error_and_no_freed_element(
+    artifacts_ready: Path,
+) -> None:
+    """`etree.iterparse` raises on a document whose entity is not well formed, and hands over none
+    of the elements libxml2 freed, whether or not it puts entities in place."""
+    assert python_json(AN_ENTITY_CUT_SHORT) == {
+        "resolve_entities=True": ["XMLSyntaxError"],
+        "resolve_entities=False": ["XMLSyntaxError"],
+    }
+
+
+# The DTD outside the document comes from a resolver, so no file is read.
+COMMENTS_IN_A_DTD = """
+import json
+from lxml import etree
+
+class Dtd(etree.Resolver):
+    def resolve(self, url, pubid, context):
+        return self.resolve_string("<!ELEMENT r ANY><!--outside--><?p outside?>", context)
+
+for _ in range(20):
+    parser = etree.XMLPullParser(events=("comment", "pi"), load_dtd=True)
+    parser.resolvers.add(Dtd())
+    parser.feed("<!DOCTYPE r SYSTEM 'r.dtd' [<!--inside--><?p inside?>]>")
+    parser.feed("<r><!--text--><?p text?></r>")
+    root = parser.close()
+    seen = [[event, node.text] for event, node in parser.read_events()]
+    dtd = root.getroottree().docinfo.externalDTD
+    elements = [el.name for el in dtd.iterelements()]
+    del dtd, parser, root
+print(json.dumps([seen, elements]))
+"""
+
+
+def test_comments_in_a_dtd_are_no_events_and_leave_the_dtd_whole(artifacts_ready: Path) -> None:
+    """A pull parser reports the comments and instructions of a document and not those of its DTD,
+    inside the document or outside it, and the DTD still names its elements after."""
+    assert python_json(COMMENTS_IN_A_DTD) == [[["comment", "text"], ["pi", "text"]], ["r"]]
