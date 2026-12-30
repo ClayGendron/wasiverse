@@ -1115,12 +1115,12 @@ def test_each_program_is_held_to_the_release_it_names(tmp_path: Path) -> None:
     assert moved == 1
     catalog = committed_copy(tmp_path, two)
     for js, rest, code in ((same, other, 0), (other, same, 1)):
-        args = ["check", "--manifest", str(catalog), "--release", f"programs-of-js={js}"]
-        for tag in COMMITTED_TAGS:
-            args += ["--release", f"{tag}={rest}"]
-        done = run_script("committed_pins", *args)
-        assert done.returncode == code, done.stderr
-        assert ("js js/js-reactor.wasm: sha256" in done.stderr) == bool(code)
+        releases = [f"programs-of-js={js}", *(f"{tag}={rest}" for tag in COMMITTED_TAGS)]
+        for given in (releases, releases[::-1]):
+            args = [word for release in given for word in ("--release", release)]
+            done = run_script("committed_pins", "check", "--manifest", str(catalog), *args)
+            assert done.returncode == code, done.stderr
+            assert ("js js/js-reactor.wasm: sha256" in done.stderr) == bool(code)
 
 
 def test_one_changed_pin_fails_and_names_its_file(tmp_path: Path) -> None:
