@@ -13,7 +13,7 @@ exec_model = "reactor"
 tools = true
 sessions = true
 snapshots = true
-release_tag = "wasiverse-v0.1.0"
+release_tag = "programs-1"
 description = "Statically linked CPython 3.15 with NumPy, Pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and office packages."
 manuals = { "python" = "python.txt", "python3" = "python.txt" }
 manual_sha256 = { "python.txt" = "26a19bde5cca80a43bcdf4093acaf00134260a2259a31322bd611af156ba811e" }
@@ -22,43 +22,43 @@ manual_sha256 = { "python.txt" = "26a19bde5cca80a43bcdf4093acaf00134260a2259a313
 role = "snapshot"
 local_path = "python/python-snapshot.wasm"
 asset_name = "python-snapshot.wasm"
-sha256 = "cba1bf77d97cd6458f31d6f34e95b26d6ccfb6d1423d14c4059dc8dc0646f202"
-size_bytes = 118624755
+sha256 = "aef920a808285a9fb676c93ce807bd02157dec0f98bb6bb2636c14df40e33a15"
+size_bytes = 126943959
 
 [[programs.files]]
 role = "plain"
 local_path = "python/python.wasm"
 asset_name = "python.wasm"
-sha256 = "32c2b48f4e73f5f954beacb7c287e0d4b976aa5748828e60ece29a3c1ee9b7ab"
-size_bytes = 111246220
+sha256 = "7c8fc3c0ac6831c5a6aabf04c35366f3860bbaf189a64aacaaa378504f2bc774"
+size_bytes = 111484868
 
 [[programs.files]]
 role = "stdlib"
 local_path = "python/python-stdlib.zip"
 asset_name = "python-stdlib.zip"
-sha256 = "824d5197b19e040a3d359bddd7498e00bae887f4a0acae85beaf5b44f11bdf56"
-size_bytes = 78546647
+sha256 = "03d54b2d1b27a9f069438a753828cb1b88bb77c55f113b65eaed4da3a035ee5a"
+size_bytes = 78621391
 
 [[programs.files]]
 role = "manifest"
 local_path = "python/MANIFEST"
 asset_name = "python-MANIFEST"
-sha256 = "7391feabf6fc1d1123bb88d4d3a3a4df4a2be6128a9fc0260823f1c41ca17cd9"
-size_bytes = 71860
+sha256 = "ea2b94d6d716d83f524092098f6ccd550567021b85a08d13e1b8a3852f49aa18"
+size_bytes = 73420
 
 [[programs.files]]
 role = "checksums"
 local_path = "python/SHA256SUMS"
 asset_name = "python-SHA256SUMS"
-sha256 = "bcc618375c4d8402d798d14e142d8e15fb33b101c41c48aa56eb3f8e6dfb2f16"
+sha256 = "3a0f94394a92603e76e17795aabb0952b407b4c37c970a13418243afd4be9b4a"
 size_bytes = 10581
 
 [[programs.files]]
 role = "notices"
 local_path = "python/python-notices.zip"
 asset_name = "python-notices.zip"
-sha256 = "f79a46fd537354f48f6f5cae1144c529c95d6853a93c9763856ce858b9c2a360"
-size_bytes = 2946271
+sha256 = "79fcf39496815f7083f63b0a2f357e23ecccdd061f8d3ec0f40fab409ee05328"
+size_bytes = 2946267
 
 [[programs]]
 name = "js"
@@ -70,7 +70,7 @@ exec_model = "command"
 tools = true
 sessions = true
 snapshots = true
-release_tag = "wasiverse-v0.1.0"
+release_tag = "programs-1"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.55.0, and curated Web/Node/Bun APIs."
 manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
 manual_sha256 = { "bun.txt" = "7618d319ed07d37415986c972828f98812269c8cfcbd590f7015a07cee8d38f2", "js.txt" = "a37f9c09abefaad8a5a15d7f1a6d7769cd0944cd50ac549e9b82ef77306de692", "node.txt" = "9088b7e0b65f2ff13d2ea74332e0b379122355b99adc7db7e02c1a466d21e17c" }
@@ -79,25 +79,25 @@ manual_sha256 = { "bun.txt" = "7618d319ed07d37415986c972828f98812269c8cfcbd590f7
 role = "plain"
 local_path = "js/js.wasm"
 asset_name = "js.wasm.zst"
-sha256 = "9a9f994960ba7f2665d735b0573858828b947cc287ed0a1a3a7a3c45bd676d61"
-size_bytes = 4546081
-compressed_sha256 = "50cf347508b9487d66155ad1d0807741b7547a9111738640dd3ac04636be61d8"
-compressed_size_bytes = 1277165
+sha256 = "beca9e958b54b8706b9c1baf617b38813f5686fb611d585c720b020775f8be4e"
+size_bytes = 5137298
+compressed_sha256 = "3c464ba1b1da5c44b9dd21333eb7ab8a923112c9845cbf2d0e0201d5fa8c7162"
+compressed_size_bytes = 1452860
 
 [[programs.files]]
 role = "reactor"
 local_path = "js/js-reactor.wasm"
 asset_name = "js-reactor.wasm.zst"
-sha256 = "b1077ea50403cb08b010227bfd4d9476c7f6bc376a3f466767e0f0cc4ae7ae0e"
-size_bytes = 4549504
-compressed_sha256 = "bb92b2345d25c45535a2f3e17182ef5c77f5585b713c8cf627e4a5f52a89aa30"
-compressed_size_bytes = 1278380
+sha256 = "f6e6158445cb95aaae2805fdc4d7b6df02c41eb892ccdae7f014bb736dfde555"
+size_bytes = 5139881
+compressed_sha256 = "e9659c412b110075c8e9fda88a0d0088cb3f7a774e6cf8d90890a82c179838f6"
+compressed_size_bytes = 1453072
 
 [[programs.files]]
 role = "notices"
 local_path = "js/js-notices.zip"
 asset_name = "js-notices.zip"
-sha256 = "ec655428cf7313e12ff70518bee97d4838e11ce733943e3fd300a2c4def6a46d"
+sha256 = "aff1002e6938154f0b0c4831094cfa7be65b39939a29f9593cd149dafafd5476"
 size_bytes = 1280577
 
 [[programs]]
@@ -110,7 +110,7 @@ exec_model = "reactor"
 tools = true
 sessions = true
 snapshots = true
-release_tag = "wasiverse-v0.1.0"
+release_tag = "programs-1"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
 manuals = { "perl" = "perl.txt" }
 manual_sha256 = { "perl.txt" = "e4285cb865c16418aceec566a6c498e62a504f41795450cb97a36a2ac8ad1742" }
@@ -119,26 +119,26 @@ manual_sha256 = { "perl.txt" = "e4285cb865c16418aceec566a6c498e62a504f41795450cb
 role = "plain"
 local_path = "perl/perl.wasm"
 asset_name = "perl.wasm.zst"
-sha256 = "79fc4cea972432dc82d5324f2ebadd87bc2a962bb8309a06060961f39253c5a0"
-size_bytes = 8675894
-compressed_sha256 = "46560e85c6f0cd9bb35604afc5b0ff5e50c5a65027f5f30fb7a825889bff6516"
-compressed_size_bytes = 2113612
+sha256 = "e2918e45dae874511bdb306b0fcd87aa12fc04bf61f78756eea5e59c9e0a3ac0"
+size_bytes = 8677002
+compressed_sha256 = "0c9fd51211812c9a02d05ae3d476bd0d823d42aec671aa0bf0f477c8d7dafa61"
+compressed_size_bytes = 2112560
 
 [[programs.files]]
 role = "reactor"
 local_path = "perl/perl-reactor.wasm"
 asset_name = "perl-reactor.wasm.zst"
-sha256 = "5905bdbebf8e0b18ffd33904285fee5a300dd48901e8cc249d890facd4b12796"
-size_bytes = 8682337
-compressed_sha256 = "fcab8bb8425e93e111397a368fdf859dc86e48c484950ccade84e2283e0c1486"
-compressed_size_bytes = 2110341
+sha256 = "bce37b2d73356c9e6139d0fa59708a04071b02fad267a773ad06d94030d68836"
+size_bytes = 8683468
+compressed_sha256 = "c2b0cddcc29ecf734d9cbc5bf1986cbee392436e69217aa038b5735b5294dadc"
+compressed_size_bytes = 2116541
 
 [[programs.files]]
 role = "stdlib"
 local_path = "perl/perl-lib.zip"
 asset_name = "perl-lib.zip"
-sha256 = "36d122d6b57f31a4838ade140770ca7133a0493bb8a54ce65de83cb2eb0aeaaf"
-size_bytes = 23488906
+sha256 = "0b1b8a69f8a72eef0a309b3b37123a77389f7518aedc73a4f563ab17f75f9094"
+size_bytes = 23488907
 
 [[programs.files]]
 role = "notices"
@@ -157,7 +157,7 @@ exec_model = "command"
 tools = false
 sessions = false
 snapshots = false
-release_tag = "wasiverse-v0.1.0"
+release_tag = "programs-1"
 description = "JSON, YAML, TOML, XML, CSV, TSV, CBOR, and raw stream processor powered by jaq 3.2.0."
 manuals = { "jaq" = "jq.txt", "jq" = "jq.txt" }
 manual_sha256 = { "jq.txt" = "2a78a76251a7434366835a328a24bc6e2e6e7c315acc575f21f3bd418ab11f3a" }
@@ -166,10 +166,10 @@ manual_sha256 = { "jq.txt" = "2a78a76251a7434366835a328a24bc6e2e6e7c315acc575f21
 role = "plain"
 local_path = "jq/jq.wasm"
 asset_name = "jq.wasm.zst"
-sha256 = "bad8f56f98cf3e08f73db63b2fc74b35dc72fb27068421cd6f603b4372ccc808"
-size_bytes = 3035870
-compressed_sha256 = "db3607750ded86d8feffedc6b680a0a8d458bd45579caaa06cf27d66e3f2cf1b"
-compressed_size_bytes = 681929
+sha256 = "6afed74d1ecd1bd04535f271e7d2ddbada25dfdcccb28ab0d4399b65d8c5ba9e"
+size_bytes = 3103542
+compressed_sha256 = "188e8a35663b21758de9931f6a1231b8a7da7923ea71ddb274e6900609edf25e"
+compressed_size_bytes = 717882
 
 [[programs.files]]
 role = "notices"
@@ -258,7 +258,7 @@ exec_model = "command"
 tools = false
 sessions = false
 snapshots = false
-release_tag = "wasiverse-v0.1.0"
+release_tag = "programs-1"
 description = "SQLite 3.55.0 CLI shell compiled with unix-none locking, FTS5, JSON1, RTree, and math functions."
 manuals = { "sqlite3" = "sqlite3.txt" }
 manual_sha256 = { "sqlite3.txt" = "65b07e986c86c962707a6995353e9365b3e22632df234ed1ef089a8e049d6c92" }
@@ -267,16 +267,16 @@ manual_sha256 = { "sqlite3.txt" = "65b07e986c86c962707a6995353e9365b3e22632df234
 role = "plain"
 local_path = "sqlite3/sqlite3.wasm"
 asset_name = "sqlite3.wasm.zst"
-sha256 = "b7a899800d44a23357e6ab1cb175dee31642a7dbc7031a8f522f4b298e880ca2"
-size_bytes = 1809868
-compressed_sha256 = "de96c31c7f8750ab91681124b7ec91bc3ed16418128b6b6e217157ffddaeb79c"
-compressed_size_bytes = 571108
+sha256 = "837070bfab6b795a4220f3628243d28c85f72b43fed590fcfd884417eb445db0"
+size_bytes = 1860947
+compressed_sha256 = "8b24fe50c12b263eb7659c83b6fa195928787689940824afe98eec3c9728d6ff"
+compressed_size_bytes = 586710
 
 [[programs.files]]
 role = "notices"
 local_path = "sqlite3/sqlite3-notices.zip"
 asset_name = "sqlite3-notices.zip"
-sha256 = "aa106b43142bb082172a2da84edaf2ffd68b81f4b5a4b8c427882933c951acb6"
+sha256 = "ff7a18e97c9dae3bfd092cf25217d677447544e08bfe6ba1c6a76402c9ec1a92"
 size_bytes = 90244
 
 [[programs]]
