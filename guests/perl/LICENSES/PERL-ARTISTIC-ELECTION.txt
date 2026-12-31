@@ -3,7 +3,7 @@ redistributed exclusively under the Artistic License 1.0 (Perl) side of their
 dual Artistic-1.0-Perl OR GPL-1.0-or-later licences (zero GPL election):
 
 - Perl 5.42.3: Artistic-1.0-Perl (full text in perl-Artistic)
-- Cpanel-JSON-XS 4.83: Artistic-1.0-Perl
+- Cpanel-JSON-XS 4.87: Artistic-1.0-Perl
 - Text-CSV_XS 1.65: Artistic-1.0-Perl
 - JSON-MaybeXS 1.004008: Artistic-1.0-Perl
 - Text-CSV 2.06: Artistic-1.0-Perl
