@@ -2,5 +2,5 @@
 # Each line names a tarball pinned in guests/SHA256SUMS and the folder under cpan/ that
 # guests/perl/build.sh unpacks it into, matching static_ext, extensions, and known_extensions in
 # recipes/config.sh.
-Cpanel-JSON-XS-4.83.tar.gz Cpanel-JSON-XS
+Cpanel-JSON-XS-4.87.tar.gz Cpanel-JSON-XS
 Text-CSV_XS-1.65.tgz Text-CSV_XS

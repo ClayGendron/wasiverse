@@ -1,5 +1,6 @@
 """A Perl program run through `wasiverse.run` behaves as it does under Perl on a host: the folder it
-stands in, the names it opens, its file creation mask, and the time it has used."""
+stands in, the names it opens, its file creation mask, and the time it has used. The JSON module it
+comes with leaves the program's own data whole."""
 
 from __future__ import annotations
 
@@ -91,3 +92,49 @@ def test_the_time_a_program_used_never_falls_below_zero() -> None:
     counts = [int(n) for n in said.split()]
     assert counts == sorted(counts) and counts[0] >= 0, counts
     assert counts[-1] - counts[0] >= 9_000_000_000, counts
+
+
+def test_a_copy_of_the_json_text_so_far_keeps_its_bytes() -> None:
+    """`incr_text` is the text a parser still holds. A copy of it shares its memory until one of the
+    two is written, and later input was written into it and gave it back while the copy read it.
+    Twenty parsers stand side by side, so none can grow where it is."""
+    code = (
+        "use Cpanel::JSON::XS; my $start = '[\"' . 'a' x 100; my (@parsers, @copies);"
+        "push @parsers, Cpanel::JSON::XS->new for 1 .. 20; $_->incr_parse($start) for @parsers;"
+        "push @copies, $_->incr_text for @parsers;"
+        "for my $parser (@parsers) { $parser->incr_parse('b') for 1 .. 400 }"
+        "print scalar(grep { $_ ne $start } @copies), ' ';"
+        "my $value = $parsers[0]->incr_parse('\"]'); print length $value->[0];"
+    )
+    assert _said(code) == "0 500"
+
+
+def test_a_method_may_clear_the_data_that_is_being_encoded() -> None:
+    """A `TO_JSON` that empties the outer array freed the inner one while it was being read."""
+    code = (
+        "use Cpanel::JSON::XS; our $data = [[bless([], 'Clears'), 1, 2]];"
+        "sub Clears::TO_JSON { @$data = (); 'x' }"
+        "print Cpanel::JSON::XS->new->convert_blessed->encode($data);"
+    )
+    assert _said(code) == '[["x",1,2]]'
+
+
+def test_only_new_makes_a_json_object() -> None:
+    """Anything else blessed into the class was read, and written, as the module's own record."""
+    code = (
+        "use Cpanel::JSON::XS; my $made = bless {}, 'Cpanel::JSON::XS';"
+        "print eval { $made->utf8; 1 } ? 'taken' : $@ =~ /not created by new/ ? 'refused' : $@;"
+    )
+    assert _said(code) == "refused"
+
+
+def test_a_byte_order_mark_holds_for_its_own_text_alone() -> None:
+    """A text with a mark that failed left the object reading UTF-8 bytes from then on, so the next
+    text of characters was refused."""
+    code = (
+        "use Cpanel::JSON::XS; my $json = Cpanel::JSON::XS->new;"
+        "eval { $json->decode(qq{\\x{feff}[1,}); 1 } and die 'no error';"
+        "print $json->get_utf8 ? 'bytes' : 'characters', ' ';"
+        "printf '%x', ord $json->decode(qq{[\"\\x{263a}\"]})->[0];"
+    )
+    assert _said(code) == "characters 263a"
