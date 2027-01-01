@@ -8,4 +8,6 @@ dual Artistic-1.0-Perl OR GPL-1.0-or-later licences (zero GPL election):
 - JSON-MaybeXS 1.004008: Artistic-1.0-Perl
 - Text-CSV 2.06: Artistic-1.0-Perl
 - Algorithm-Diff 1.201: Artistic-1.0-Perl
+- JSON-PP 4.19: Artistic-1.0-Perl
+- Time-Local 1.37: Artistic-1.0-Perl
 - wasiverse-host-door.c & recipes: Apache-2.0

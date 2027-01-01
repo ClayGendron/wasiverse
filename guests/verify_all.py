@@ -38,6 +38,8 @@ PERL_CPAN_DISTS = (
     "Text-CSV_XS",
     "Text-CSV",
     "Algorithm-Diff",
+    "JSON-PP",
+    "Time-Local",
 )
 NO_COLOR = {"NO_COLOR": "1"}
 

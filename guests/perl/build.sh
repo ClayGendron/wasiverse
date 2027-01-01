@@ -156,7 +156,8 @@ build_one() {
         cd "$ptmp/lib"
         find . -type f | sed 's|^\./||' | while read -r f; do
           mkdir -p "$lib/$(dirname "$f")"
-          cp "$f" "$lib/$f"
+          # Perl installs its own copy of a module read-only, and only -f replaces that.
+          cp -f "$f" "$lib/$f"
           chmod 0444 "$lib/$f"
         done
       )

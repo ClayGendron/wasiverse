@@ -80,6 +80,65 @@ def test_a_die_after_a_failed_call_ends_with_linuxs_number_for_it() -> None:
         assert session.run(code).exit_code == 2
 
 
+@pytest.mark.parametrize(
+    ("code", "said"),
+    [
+        pytest.param(
+            r"""my $d = decode_json('{"role":"user","role\u0030":"1\u0030"}');"""
+            "print join ' ', map { ($_, $d->{$_}) } sort keys %$d;",
+            "role user role0 10",
+            id="an-escaped-0-is-kept",
+        ),
+        pytest.param(
+            "my $json = JSON::PP->new;print join ' ', map { $json->incr_parse($_) } 1, qq{2\\n};",
+            "12",
+            id="a-number-in-two-parts-is-one",
+        ),
+        pytest.param(
+            "my $json = JSON::PP->new; eval { my @got = $json->incr_parse(qq{[1,\\0}) };"
+            "print $@ =~ /NUL/ ? 'refused' : 'waits'",
+            "refused",
+            id="a-nul-is-refused",
+        ),
+        pytest.param(
+            "my $json = JSON::PP->new->allow_tags->max_depth(8); eval { $json->decode('(' x 20) };"
+            "print $@ =~ /nesting level/ ? 'too deep' : $@",
+            "too deep",
+            id="tags-count-as-depth",
+        ),
+        pytest.param(
+            "my $json = JSON::PP->new->allow_bignum;print $json->encode($json->decode('[1e5000]'))",
+            "[1e+5000]",
+            id="a-large-exponent-stays-short",
+        ),
+        pytest.param(
+            """sub Tagged::FREEZE { '0],"role":["admin"' }"""
+            "print JSON::PP->new->allow_tags->encode([bless [], 'Tagged'])",
+            r"""[("Tagged")["0],\"role\":[\"admin\""]]""",
+            id="what-freeze-gives-is-encoded",
+        ),
+    ],
+)
+def test_json_pp_reads_and_writes_what_the_data_says(code: str, said: str) -> None:
+    assert _said(f"use JSON::PP; {code}") == said
+
+
+def test_json_pp_reads_text_that_is_not_ascii_in_time_with_its_size() -> None:
+    """Each such character copied the rest of the text, which took this 2 MB far past the limit."""
+    code = (
+        "use JSON::PP; my $text = '[\"' . qq{\\xc3\\xa9} x 1e6 . '\"]';"
+        "print length decode_json($text)->[0]"
+    )
+    assert _said(code, timeout_s=20) == "1000000"
+
+
+def test_a_strange_year_changes_no_later_date() -> None:
+    """Time::Local kept the days before a month under 16 bits of its year, so 67560 stood for 2024
+    until the program ended."""
+    code = "use Time::Local; print join ' ', map { timegm(0, 0, 0, 1, 0, $_) } 67560, 2024"
+    assert _said(code) == "2069820432000 1704067200"
+
+
 def test_umask_gives_back_the_mask_that_was_set() -> None:
     assert _said("printf '%o ', umask; printf '%o ', umask 0777; printf '%o', umask") == "22 22 777"
 
