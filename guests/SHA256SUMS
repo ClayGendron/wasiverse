@@ -27,6 +27,8 @@ daabf6ad0376ee4613e671c521f5d05650c42205e403cac077e79d8594da3ade  Cpanel-JSON-XS
 cd3937afa78831f80a2ad5abab6c51b9e82fca4c31e5856ea208d598db5dc867  JSON-MaybeXS-1.004008.tar.gz  https://www.cpan.org/authors/id/E/ET/ETHER/JSON-MaybeXS-1.004008.tar.gz
 dfcaec925a788b0ba41e51bc6d16e21b0e98b4c7af9b79395090add75f5e506f  Text-CSV-2.06.tar.gz  https://www.cpan.org/authors/id/I/IS/ISHIGAKI/Text-CSV-2.06.tar.gz
 0022da5982645d9ef0207f3eb9ef63e70e9713ed2340ed7b3850779b0d842a7d  Algorithm-Diff-1.201.tar.gz  https://www.cpan.org/authors/id/R/RJ/RJBS/Algorithm-Diff-1.201.tar.gz
+d5340068c3f64393798fbb77cb792145b8ddbefda6fd389bb5cc7642bf213eff  JSON-PP-4.19.tar.gz  https://www.cpan.org/authors/id/I/IS/ISHIGAKI/JSON-PP-4.19.tar.gz
+577c3b7e8225fc98f21ace03b6a332e0c1f85277e935770bfe6ef2704a59ef91  Time-Local-1.37.tar.gz  https://www.cpan.org/authors/id/D/DR/DROLSKY/Time-Local-1.37.tar.gz
 28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd  quickjs-ng-v0.18.0.tar.gz  https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz
 # The commit of test262 that this quickjs-ng tests itself against. A new quickjs-ng names a new one.
 d67ff29d7bcee3493f38b3ef54db068ea5ad6d5a67b67b3f505dfee581dd3879  test262-5ef1e5723be95296f36afb0386676fed0205869c.tar.gz  https://github.com/tc39/test262/archive/5ef1e5723be95296f36afb0386676fed0205869c.tar.gz

@@ -768,6 +768,13 @@ ext/POSIX/t/iv_const.t 29
 shows: os_type
 cpan/Perl-OSType/t/OSType.t 18
 
+[newer-module]
+# The program holds a newer JSON::PP than Perl's source does. A number at the end of the input is not
+# given until something follows it, where the older test takes it at once.
+shows: not ok: 337 - split|not ok: 22 - truncated input='1'
+cpan/JSON-PP/t/019_incr.t 336
+cpan/JSON-PP/t/120_incr_parse_truncated.t 60
+
 [options]
 # It tests a part of Perl that this version or this build does not have.
 shows: left itself out
