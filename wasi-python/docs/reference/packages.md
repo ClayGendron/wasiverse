@@ -22,7 +22,7 @@ CPython 3.15.3, built for `wasm32-wasip1`. `python.wasm -V` prints the version, 
 | scikit-learn | 1.9.1 | Every public submodule, and its six bundled datasets. It runs serially, with the same answers. |
 | statsmodels | 0.15.0 | Every public submodule, `statsmodels.api` and `statsmodels.formula.api` included, with formulaic 1.2.2 (with interface-meta 2.0.1 and wrapt 2.5.2) as a second formula engine. Sixteen public-domain datasets ship. |
 | matplotlib | 3.11.2 | The Agg backend. PNG, JPEG, PDF, PS, EPS and SVG save. Contours through contourpy 1.4.0, and Delaunay triangulations through qhull 8.0.2. Text through FreeType 2.15.0, HarfBuzz 14.1.0, SheenBidi 3.0.0 and libraqm 0.10.5. See [matplotlib](../how-to/matplotlib.md). |
-| Pillow | 13.0.0 | Its core, with zlib and libjpeg-turbo 3.2.0: PNG and JPEG (and MPO) read and write; WebP, TIFF's compressions and JPEG 2000 do not. This software is based in part on the work of the Independent JPEG Group. |
+| Pillow | 13.1.0 | Its core, with zlib and libjpeg-turbo 3.2.0: PNG and JPEG (and MPO) read and write; WebP, TIFF's compressions and JPEG 2000 do not. This software is based in part on the work of the Independent JPEG Group. |
 | kiwisolver | 1.5.1 | Built in, as one of matplotlib's dependencies. |
 | contourpy | 1.4.0 | Contours for matplotlib. Its threaded algorithm runs on one thread. |
 | lxml | 6.2.1 | `lxml.etree` and `lxml.objectify` over libxml2 2.15.4 and libxslt 1.1.45 with libexslt: XPath, XSLT, XInclude, C14N, DTD, XML Schema, RELAX NG and Schematron validation, the HTML parser and `iterparse`. |

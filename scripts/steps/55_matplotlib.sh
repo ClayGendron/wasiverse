@@ -1,5 +1,5 @@
 #!/bin/sh
-# Step 55: the plot packages for wasm32-wasip1: Pillow 13.0.0's _imaging, _imagingmath
+# Step 55: the plot packages for wasm32-wasip1: Pillow 13.1.0's _imaging, _imagingmath
 # and _imagingmorph (zlib and JPEG) and kiwisolver 1.5.1's _cext, compiled directly from their source
 # lists, matplotlib 3.11.2 (with its four carried patches) through meson and
 # recipes/wasi-matplotlib.cross against step 37's libraries, and contourpy 1.4.0's _contourpy
@@ -20,20 +20,20 @@ for lib in libfreetype.a libharfbuzz.a libSheenBidi.a libraqm.a libqhull_r.a lib
 done
 [ -s "$B/zlib-wasi/lib/libz.a" ] || die "build/zlib-wasi has no libz.a: run step 30"
 [ -f "$W/pyconfig.h" ] || die "no WASI pyconfig.h at $W: run step 20"
-PIL_TGZ=$(pinned pillow-13.0.0.tar.gz)
+PIL_TGZ=$(pinned pillow-13.1.0.tar.gz)
 KIWI_TGZ=$(pinned kiwisolver-1.5.1.tar.gz)
 MPL_TGZ=$(pinned matplotlib-3.11.2.tar.gz)
 PYBIND11_WHL=$(pinned pybind11-3.1.0-py3-none-any.whl)
 CPPY_WHL=$(pinned cppy-1.3.1-py3-none-any.whl)
 CONTOURPY_TGZ=$(pinned contourpy-1.4.0.tar.gz)
-remove "$B/pillow-13.0.0" "$B/kiwisolver-1.5.1" "$B/matplotlib-3.11.2" "$B/contourpy-1.4.0" \
+remove "$B/pillow-13.1.0" "$B/kiwisolver-1.5.1" "$B/matplotlib-3.11.2" "$B/contourpy-1.4.0" \
   "$B/pillow-build" "$B/kiwisolver-build" "$B/matplotlib-build" "$B/matplotlib-install" \
   "$B/contourpy-build" "$B/contourpy-install" "$MODS" "$INST" "$TOOLS"
 mkdir -p "$MODS" "$INST" "$TOOLS"
 for archive in "$PIL_TGZ" "$KIWI_TGZ" "$MPL_TGZ" "$CONTOURPY_TGZ"; do
   tar -xzf "$archive" -C "$B"
 done
-for top in pillow-13.0.0 kiwisolver-1.5.1 matplotlib-3.11.2 contourpy-1.4.0; do
+for top in pillow-13.1.0 kiwisolver-1.5.1 matplotlib-3.11.2 contourpy-1.4.0; do
   [ -d "$B/$top" ] || die "a pinned tarball did not unpack to build/$top"
   patch_tree "$B/$top"
 done
@@ -52,7 +52,7 @@ CXX_EH="-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -fexceptions"
 # Pillow: setup.py's own source lists (its _IMAGING and _LIB_IMAGING tuples, read with ast, never
 # run), sorted so the archive's member order is fixed. Its pil_imaging_mode library (Mode.c), which
 # setup.py links into every extension, is one archive here that the three modules' .deps name.
-P="$B/pillow-13.0.0"
+P="$B/pillow-13.1.0"
 mkdir -p "$B/pillow-build" "$MODS/pillow/PIL"
 "$HOSTPY" - "$P/setup.py" > "$B/pillow-build/sources.txt" << 'EOF_PIL'
 import ast, sys
@@ -70,7 +70,7 @@ files += [f"src/libImaging/{s}.c" for s in lists["_LIB_IMAGING"]]
 print("\n".join(sorted(files)))
 EOF_PIL
 PIL_VERSION=$(sed -n 's/^Version: //p' "$P/PKG-INFO" | head -n 1)
-[ "$PIL_VERSION" = 13.0.0 ] || die "pillow's PKG-INFO says version $PIL_VERSION"
+[ "$PIL_VERSION" = 13.1.0 ] || die "pillow's PKG-INFO says version $PIL_VERSION"
 # JPEG through step 37's libjpeg. Its error handler longjmps out of the codec, so every Pillow file
 # is compiled with setjmp through exception handling, as for C in the cross file; -lsetjmp on the
 # link provides it.

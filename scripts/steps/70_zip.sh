@@ -307,7 +307,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned icalendar-7.3.2-py3-none-any.whl)" \
   --metadata "$B/numpy-2.5.4/PKG-INFO=numpy" \
   --metadata "$B/pandas-3.1.0/PKG-INFO=pandas" \
-  --metadata "$B/pillow-13.0.0/PKG-INFO=PIL" \
+  --metadata "$B/pillow-13.1.0/PKG-INFO=PIL" \
   --metadata "$B/kiwisolver-1.5.1/PKG-INFO=kiwisolver" \
   --metadata "$B/matplotlib-3.11.2/PKG-INFO=matplotlib,mpl_toolkits,pylab" \
   --metadata "$B/contourpy-1.4.0/PKG-INFO=contourpy" \

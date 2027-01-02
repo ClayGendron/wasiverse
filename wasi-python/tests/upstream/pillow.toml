@@ -46,6 +46,14 @@ reason = "Pillow falls back from mmap silently, so a test that checks for a mapp
 closes_with = "docs/reference/limitations.md"
 
 [[expected]]
+id = "no-ctypes"
+group = "pillow"
+outcome = "failed"
+match = "ctypes is unavailable on wasm32-wasi"
+reason = "five tests build a broken Arrow array with ctypes, and the guest's ctypes stand-in makes no C object and has no pythonapi (README)"
+closes_with = "docs/reference/limitations.md"
+
+[[expected]]
 id = "builtin-no-file"
 group = "pillow"
 outcome = "failed"
@@ -93,17 +101,9 @@ reason = "WASI has no resource module (getrusage), which checks/check_imaging_le
 closes_with = "docs/reference/limitations.md"
 
 [[expected]]
-id = "not-pillows-wheel"
-group = "pillow"
-outcome = "failed"
-match = "^AssertionError: assert (\\{|set\\(\\) ==)"
-reason = "checks/check_wheel.py asserts the modules, codecs and features of Pillow's PyPI wheels; the product builds Pillow with zlib and JPEG only (specs 023 and 170)"
-closes_with = "docs/reference/limitations.md"
-
-[[expected]]
 id = "fli-overflow-native"
 group = "pillow"
 outcome = "failed"
-match = "unrecognized data stream contents"
-reason = "checks/check_fli_overflow.py wants the crafted overflow file to load without raising; the repo's oracle, native Pillow 13.0.0, raises the same OSError (EXECUTED, the build), and Pillow's own test commands never run this check (testpaths = Tests): an upstream check that fails natively too, and does not crash in the guest"
+match = "image file is truncated"
+reason = "checks/check_fli_overflow.py wants the crafted overflow file to load without raising; the repo's oracle, native Pillow 13.0.0, raises an OSError too (EXECUTED, the build; 13.1.0 hands its decoder more of the file at once, so the error now says that the file is truncated), and Pillow's own test commands never run this check (testpaths = Tests): an upstream check that fails natively too, and does not crash in the guest"
 closes_with = "context/upstream/32-pillow-check-fli-overflow/notes.md"

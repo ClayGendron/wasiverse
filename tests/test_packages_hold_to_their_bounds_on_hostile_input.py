@@ -362,3 +362,86 @@ def test_a_yaml_file_costs_no_more_than_its_size_asks(
     loads 22 mappings that each merge the last one twice, each in less than five billion units of
     fuel."""
     assert printed(python(load, max_fuel=5 * 10**9)) == out
+
+
+# An IPTC file that says its picture is 200 pixels wide and high, and holds a JPEG of 8. A reader
+# that believes both sizes takes pixels from past the end of the small one.
+A_PICTURE_SMALLER_THAN_ITS_FILE_SAYS = """
+import io, struct
+from PIL import Image
+jpeg = io.BytesIO()
+Image.new("L", (8, 8), 7).save(jpeg, "JPEG")
+
+def iptc(size):
+    fields = {(3, 60): b"\\1\\0", (3, 120): b"\\5", (3, 20): bytes([size]), (3, 30): bytes([size]),
+              (8, 10): jpeg.getvalue()}
+    return io.BytesIO(b"".join(
+        b"\\x1c" + bytes(tag) + struct.pack(">H", len(value)) + value
+        for tag, value in fields.items()))
+
+for size in (8, 200):
+    with Image.open(iptc(size)) as image:
+        try:
+            image.load()
+            print(image.size, image.getpixel((7, 7)))
+        except ValueError as e:
+            print(type(e).__name__, e)
+"""
+# One pixel made of 59,652,324 takes a table of 536,870,917 weights of 8 bytes. In 32 bits that
+# size wraps round to 40 bytes.
+A_ROW_TOO_LONG_TO_RESIZE = """
+from PIL import Image
+row = Image.new("L", (59_652_324, 1))
+try:
+    print(row.resize((1, 1), Image.Resampling.MKS2021).size)
+except MemoryError as e:
+    print(type(e).__name__)
+"""
+# Each character of the comment is two bytes of the file.
+AN_ACCENTED_COMMENT = """
+import io
+from PIL import Image
+for count in (32_766, 32_767):
+    file = io.BytesIO()
+    try:
+        Image.new("L", (1, 1)).save(file, "JPEG", comment="\\u00e9" * count)
+        print(Image.open(file).info["comment"] == "\\u00e9".encode() * count)
+    except ValueError as e:
+        print(type(e).__name__, e)
+"""
+# A progressive JPEG whose last scan comes again until the file has as many as asked.
+A_JPEG_OF_MANY_SCANS = """
+import io
+from PIL import Image
+file = io.BytesIO()
+Image.new("L", (8, 8), 7).save(file, "JPEG", progressive=True)
+data, scan, end = file.getvalue(), b"\\xff\\xda", b"\\xff\\xd9"
+last = data[data.rindex(scan):-2]
+for scans in (1000, 1001):
+    with Image.open(io.BytesIO(data[:-2] + last * (scans - data.count(scan)) + end)) as image:
+        try:
+            image.load()
+            print(image.getpixel((7, 7)))
+        except OSError as e:
+            print(type(e).__name__, e)
+"""
+
+
+@pytest.mark.parametrize(
+    ("code", "out"),
+    [
+        (A_PICTURE_SMALLER_THAN_ITS_FILE_SAYS, "(8, 8) 7\nValueError Unexpected image size\n"),
+        (A_ROW_TOO_LONG_TO_RESIZE, "MemoryError\n"),
+        (AN_ACCENTED_COMMENT, "True\nValueError Comment is too long\n"),
+        (A_JPEG_OF_MANY_SCANS, "7\nOSError broken data stream when reading image file\n"),
+    ],
+    ids=["iptc", "resize", "comment", "scans"],
+)
+def test_pillow_refuses_a_picture_past_its_bounds(
+    artifacts_ready: Path, code: str, out: str
+) -> None:
+    """Pillow refuses an IPTC file whose picture is not of the size it says, a resize whose table of
+    weights is past what it can hold, a JPEG comment too long once it is encoded, and a JPEG of
+    more than 1,000 scans. It reads the IPTC file, the comment, and the JPEG that are just within
+    those bounds. Each costs less than ten billion units of fuel."""
+    assert printed(python(code, max_fuel=10**10)) == out

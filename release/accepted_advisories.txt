@@ -2,4 +2,3 @@
 # reach a user of wasiverse. A line whose fault no longer applies fails the job, so it is removed.
 #
 # GHSA-xxxx-xxxx-xxxx The function it is in is not called.
-GHSA-rr9w-vmjp-9cg9 The Python program's Pillow carries the fix, as a patch of 13.0.0.

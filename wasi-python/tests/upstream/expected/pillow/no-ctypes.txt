@@ -1,0 +1,5 @@
+Tests/test_arrow.py::test_malformed[buffers-None]
+Tests/test_arrow.py::test_malformed[format-None]
+Tests/test_arrow.py::test_malformed[n_children-1]
+Tests/test_arrow.py::test_malformed[offset--1]
+Tests/test_arrow.py::test_malformed_schema_child
