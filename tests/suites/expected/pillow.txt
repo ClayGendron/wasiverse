@@ -3,9 +3,9 @@ Tests/test_file_pdf.py::test_dpi[params0]
 Tests/test_file_pdf.py::test_dpi[params1]
 Tests/test_file_pdf.py::test_monochrome
 Tests/test_file_pdf.py::test_multiframe_normal_save
-Tests/test_file_pdf.py::test_p_alpha
 Tests/test_file_pdf.py::test_pdf_append
 Tests/test_file_pdf.py::test_pdf_info
+Tests/test_file_pdf.py::test_pdf_info_carriage_return
 Tests/test_file_pdf.py::test_pdf_open
 Tests/test_file_pdf.py::test_resolution
 Tests/test_file_pdf.py::test_save[CMYK]
@@ -23,6 +23,17 @@ Tests/test_arrow.py::test_mapped_file[L-tif]
 Tests/test_arrow.py::test_mapped_file[RGBA-tif]
 Tests/test_arrow.py::test_mapped_image_pgm
 Tests/test_image.py::TestImage::test_save_without_changing_readonly
+Tests/test_image.py::TestImage::test_seek_with_different_readonly
+Tests/test_image.py::TestImage::test_seek_with_readonly
+Tests/test_image_frombytes.py::test_readonly_file
+Tests/test_imagefile.py::TestImageFile::test_mmap_partial_tile
+
+[pillow/no-ctypes]
+Tests/test_arrow.py::test_malformed[buffers-None]
+Tests/test_arrow.py::test_malformed[format-None]
+Tests/test_arrow.py::test_malformed[n_children-1]
+Tests/test_arrow.py::test_malformed[offset--1]
+Tests/test_arrow.py::test_malformed_schema_child
 
 [pillow/builtin-no-file]
 Tests/test_features.py::test_pilinfo[False]
@@ -31,11 +42,6 @@ Tests/test_features.py::test_pilinfo[True]
 [pillow/no-resource-module]
 checks/check_imaging_leaks.py::test_leak_getlist
 checks/check_imaging_leaks.py::test_leak_putdata
-
-[pillow/not-pillows-wheel]
-checks/check_wheel.py::test_wheel_codecs
-checks/check_wheel.py::test_wheel_features
-checks/check_wheel.py::test_wheel_modules
 
 [pillow/fli-overflow-native]
 checks/check_fli_overflow.py::test_fli_overflow

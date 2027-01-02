@@ -1,4 +1,4 @@
-versions python=3.15 pillow=13.0.0
+versions python=3.15 pillow=13.1.0
 libjpeg libjpeg_turbo=3.2.0 jpg=6.2
 source RGB 256x192 a5957ef6971ed1f7c5ea3bda138d7857f5fe22bfd41f2cd81e6fcfbdefde8525
 default 6530 f4d8da4ae3882d2ce674fe7f41b7caf485942dfdcb4739d4f06bd44129979853

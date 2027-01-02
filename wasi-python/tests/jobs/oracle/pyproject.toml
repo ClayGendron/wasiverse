@@ -25,7 +25,7 @@ dependencies = [
     "fonttools==4.67.0",
     "kiwisolver==1.5.1",
     "packaging==26.3",
-    "pillow==13.0.0",
+    "pillow==13.1.0",
     "pyparsing==3.3.3",
     # lxml at the guest's pin. Its wheels bundle libxml2 2.14.6 and libxslt 1.1.43, older
     # than the guest's 2.15.4 and 1.1.45, so the golden prints only what the two share.

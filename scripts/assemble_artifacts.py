@@ -42,7 +42,7 @@ PACKAGES = {
     # header-only C++ compiled in, and the pure packages in the zip. contourpy and qhull come last:
     # qhull is linked with matplotlib's _qhull.
     "matplotlib": "3.11.2",
-    "pillow": "13.0.0",
+    "pillow": "13.1.0",
     "kiwisolver": "1.5.1",
     "freetype": "2.15.0",
     "harfbuzz": "14.1.0",
@@ -1843,7 +1843,7 @@ def main() -> None:
             for p in licence_files(b / "matplotlib-3.11.2" / "LICENSE")
         ]
         + [(f"matplotlib {n}", (b / "matplotlib-3.11.2" / n).read_bytes()) for n in MPL_NOTICES],
-        "pillow": [("Pillow LICENSE", (b / "pillow-13.0.0" / "LICENSE").read_bytes())],
+        "pillow": [("Pillow LICENSE", (b / "pillow-13.1.0" / "LICENSE").read_bytes())],
         "kiwisolver": [("kiwisolver LICENSE", (b / "kiwisolver-1.5.1" / "LICENSE").read_bytes())],
         # contourpy's licence and GIST's notice for its mpl2005 code; qhull's
         # licence now that it is linked

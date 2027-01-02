@@ -444,14 +444,20 @@ closes_with = "docs/reference/limitations.md"
 
 [[gap]]
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pillow-no-mmap]"
-match = "17 finding(s), digest c44f18415018"
+match = "17 finding(s), digest ac9e278d43a3"
 reason = "no mmap: the stand-in raises OSError (README)"
 closes_with = "docs/reference/limitations.md"
 
 [[gap]]
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pillow-no-mmap-silent]"
-match = "5 finding(s), digest 6f800b80fead"
+match = "9 finding(s), digest 657e45231cdd"
 reason = "Pillow falls back from mmap silently, so a test that checks for a mapped buffer or readonly == 1 fails on the fallback (README)"
+closes_with = "docs/reference/limitations.md"
+
+[[gap]]
+check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pillow-no-ctypes]"
+match = "5 finding(s), digest 88e15501b2d9"
+reason = "five tests build a broken Arrow array with ctypes, and the guest's ctypes stand-in makes no C object and has no pythonapi (README)"
 closes_with = "docs/reference/limitations.md"
 
 [[gap]]
@@ -485,15 +491,9 @@ reason = "WASI has no resource module (getrusage), which checks/check_imaging_le
 closes_with = "docs/reference/limitations.md"
 
 [[gap]]
-check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pillow-not-pillows-wheel]"
-match = "3 finding(s), digest 90629a5df21e"
-reason = "checks/check_wheel.py asserts the modules, codecs and features of Pillow's PyPI wheels; the product builds Pillow with zlib and JPEG only (specs 023 and 170)"
-closes_with = "docs/reference/limitations.md"
-
-[[gap]]
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pillow-fli-overflow-native]"
 match = "1 finding(s), digest 7b3444c28a6f"
-reason = "checks/check_fli_overflow.py wants the crafted overflow file to load without raising; the repo's oracle, native Pillow 13.0.0, raises the same OSError (EXECUTED, the build), and Pillow's own test commands never run this check (testpaths = Tests): an upstream check that fails natively too, and does not crash in the guest"
+reason = "checks/check_fli_overflow.py wants the crafted overflow file to load without raising; the repo's oracle, native Pillow 13.0.0, raises an OSError too (EXECUTED, the build; 13.1.0 hands its decoder more of the file at once, so the error now says that the file is truncated), and Pillow's own test commands never run this check (testpaths = Tests): an upstream check that fails natively too, and does not crash in the guest"
 closes_with = "context/upstream/32-pillow-check-fli-overflow/notes.md"
 
 [[gap]]
